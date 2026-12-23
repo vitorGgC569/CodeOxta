@@ -600,48 +600,138 @@ async function waitUntilModelReady(sessionId, model, signal) {
   return null;
 }
 
-function compactMessages(messages, maxChars = 11_000) {
-  if (messages.length <= 2) return messages;
-  const sys = messages[0]?.role === "system" ? messages[0] : null;
-  const rest = sys ? messages.slice(1) : messages.slice();
-  const totalLen = (arr) =>
-    arr.reduce((acc, m) => {
-      const c =
-        typeof m.content === "string"
-          ? m.content.length
-          : m.content
-            ? JSON.stringify(m.content).length
-            : 0;
-      const t = m.tool_calls ? JSON.stringify(m.tool_calls).length : 0;
-      return acc + c + t + 32;
-    }, 0);
+async function fetchContextBudget(messages, tools, session, reserveOutputTokens, signal) {
+  try {
+    const res = await fetch(`${DEFAULT_DAEMON_URL}/api/context/budget`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        messages,
+        tools: tools && tools.length > 0 ? tools : undefined,
+        enable_thinking: session.thinking !== "off",
+        reasoning_effort: session.thinking,
+        reserve_output_tokens: reserveOutputTokens,
+      }),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {}
+  return null;
+}
 
-  let budget =
-    maxChars - (sys ? (typeof sys.content === "string" ? sys.content.length : 0) + 32 : 0);
-  if (budget < 1000) budget = 1000;
+function estimateTokensFallback(messages, tools) {
+  let chars = 0;
+  for (const m of messages) {
+    const c =
+      typeof m.content === "string"
+        ? m.content.length
+        : m.content
+          ? JSON.stringify(m.content).length
+          : 0;
+    const t = m.tool_calls ? JSON.stringify(m.tool_calls).length : 0;
+    chars += c + t + 32;
+  }
+  if (tools && tools.length > 0) {
+    chars += JSON.stringify(tools).length;
+  }
+  return Math.ceil(chars / 4);
+}
 
-  // First pass: trim oversized older tool responses while keeping the latest 2 messages intact.
-  const copy = rest.map((m, i) => {
+function dropOldestTurnPreservingToolPairs(rest) {
+  if (rest.length <= 1) return false;
+  const first = rest.shift();
+  // Keep assistant tool_calls paired with subsequent tool responses.
+  if (
+    first &&
+    first.role === "assistant" &&
+    Array.isArray(first.tool_calls) &&
+    first.tool_calls.length > 0
+  ) {
+    while (rest.length > 1 && rest[0].role === "tool") {
+      rest.shift();
+    }
+  }
+  while (rest.length > 1 && rest[0].role === "tool") {
+    rest.shift();
+  }
+  return true;
+}
+
+async function compactMessagesToBudget(messages, tools, session, signal) {
+  const status = await fetchStatus(signal);
+  const daemonMaxCtx =
+    typeof status?.max_ctx === "number" && status.max_ctx >= 1024 ? status.max_ctx : 4096;
+  const maxOutputCap =
+    session.thinking === "off"
+      ? Math.min(8192, Math.max(2048, Math.floor(daemonMaxCtx * 0.5)))
+      : Math.min(12288, Math.max(3072, Math.floor(daemonMaxCtx * 0.5)));
+  const reserveOutput = Math.min(maxOutputCap, Math.max(1024, Math.floor(daemonMaxCtx * 0.25)));
+
+  const measure = async (candidate) => {
+    const real = await fetchContextBudget(candidate, tools, session, reserveOutput, signal);
+    if (real && typeof real.prompt_tokens === "number" && typeof real.max_ctx === "number") {
+      return real;
+    }
+    const est = estimateTokensFallback(candidate, tools);
+    const remaining = Math.max(0, daemonMaxCtx - est - 16);
+    return {
+      exact: false,
+      max_ctx: daemonMaxCtx,
+      prompt_tokens: est,
+      remaining_tokens: remaining,
+      fits: est + reserveOutput <= Math.max(0, daemonMaxCtx - 16),
+      recommended_max_tokens: Math.max(1, Math.min(remaining, maxOutputCap)),
+    };
+  };
+
+  let cur = messages.slice();
+  let budget = await measure(cur);
+  if (budget.fits || cur.length <= 2) {
+    const maxTokens = Math.max(
+      1,
+      Math.min(maxOutputCap, Math.max(512, Math.floor(budget.remaining_tokens * 0.9))),
+      // Never exceed actual remaining room.
+    );
+    return {
+      messages: cur,
+      maxTokens: Math.max(1, Math.min(maxTokens, budget.remaining_tokens || maxTokens)),
+      budget,
+    };
+  }
+
+  const sys = cur[0]?.role === "system" ? cur[0] : null;
+  const rest = (sys ? cur.slice(1) : cur.slice()).map((m, i, arr) => {
     if (
       m.role === "tool" &&
-      i < rest.length - 2 &&
+      i < arr.length - 2 &&
       typeof m.content === "string" &&
-      m.content.length > 800
+      m.content.length > 1200
     ) {
-      return { ...m, content: `${m.content.slice(0, 600)}\n...[saída antiga compactada]` };
+      return { ...m, content: `${m.content.slice(0, 900)}\n...[saída antiga compactada]` };
     }
     return m;
   });
 
-  // Second pass: drop oldest non-system messages until under budget (always keep last message).
-  while (copy.length > 1 && totalLen(copy) > budget) {
-    copy.shift();
+  cur = sys ? [sys, ...rest] : rest;
+  budget = await measure(cur);
+
+  // Drop oldest complete turns (preserving tool_call/tool_response pairs) only if still over real token budget.
+  let guard = 0;
+  while (!budget.fits && rest.length > 1 && guard < 64) {
+    guard += 1;
+    if (!dropOldestTurnPreservingToolPairs(rest)) break;
+    cur = sys ? [sys, ...rest] : rest;
+    budget = await measure(cur);
   }
-  // Avoid orphaned leading tool responses after trimming an assistant tool_call turn.
-  while (copy.length > 1 && copy[0].role === "tool") {
-    copy.shift();
-  }
-  return sys ? [sys, ...copy] : copy;
+
+  const safeRemaining = Math.max(1, budget.remaining_tokens || reserveOutput);
+  const maxTokens = Math.max(
+    1,
+    Math.min(maxOutputCap, safeRemaining, Math.max(512, Math.floor(safeRemaining * 0.9))),
+  );
+  return { messages: cur, maxTokens, budget };
 }
 
 function extractPromptText(prompt) {
@@ -661,13 +751,18 @@ function extractPromptText(prompt) {
 }
 
 async function streamCompletion(sessionId, session, attachTools, signal) {
-  const maxTokens = session.thinking === "off" ? 2048 : 3072;
   const sysContent = attachTools ? SYSTEM_PROMPT_WITH_TOOLS : SYSTEM_PROMPT_BASE;
   const messagesWithSys = [
     { role: "system", content: sysContent },
     ...session.messages.filter((m) => m.role !== "system"),
   ];
-  const compactedMessages = compactMessages(messagesWithSys, 11_000);
+  const tools = attachTools ? CODING_TOOLS : undefined;
+  const { messages: compactedMessages, maxTokens } = await compactMessagesToBudget(
+    messagesWithSys,
+    tools,
+    session,
+    signal,
+  );
   const body = {
     model: session.model,
     messages: compactedMessages,
