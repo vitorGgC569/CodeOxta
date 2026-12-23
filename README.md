@@ -1,123 +1,65 @@
 <p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
+  <a href="https://github.com/vitorGgC569/CodeOxta/releases/latest">
+    <img src="./.github/readme/mochi-logo.svg" width="96" height="96" alt="CodeOxta logo" />
   </a>
 </p>
 
-<h1 align="center">T3 Code</h1>
+<h1 align="center">CodeOxta</h1>
 
-<p align="center">The open-source control plane for coding agents.</p>
+<p align="center">IDE local de programação sobre o motor nativo OxtaInfer (Rust + Vulkan) — zero nuvem, zero Python, 0 host spill.</p>
 
 <p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
+  <a href="https://github.com/vitorGgC569/CodeOxta/releases/latest"><strong>Download</strong></a> ·
+  <a href="https://github.com/vitorGgC569/CodeOxta/releases">Releases</a> ·
+  <a href="https://github.com/vitorGgC569/CodeOxta/issues">Issues</a> ·
+  <a href="./README_OXTA.md">Guia PT-BR</a>
 </p>
 
 <p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
+  <a href="https://github.com/vitorGgC569/CodeOxta/releases/latest">
+    <img src="./.github/readme/codeoxta-hero.png" width="100%" alt="CodeOxta running locally with Mochi mascot, 3 active chats, and Qwen3-4B generating a dark-mode HTML landing page" />
   </a>
 </p>
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+O **CodeOxta** reúne uma interface desktop rápida e um agente de programação com ferramentas locais (`read_file`, `write_file`, `edit_file`, `list_files`, `grep`, `run_command`) sobre o binário portátil **OxtaInfer** (`x86-64-v3`, Vulkan, sem AVX-512 e sem depender de Ollama, `llama.cpp`, Python ou PyTorch).
 
-It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+## Instalação (Windows 64-bit)
 
-## What you get
+- **Instalador recomendado (NSIS em Português):** [`CodeOxta-Setup-1.2.0-x64.exe`](https://github.com/vitorGgC569/CodeOxta/releases/latest)
+  - Instala sem exigir administrador (`%LOCALAPPDATA%\Programs\CodeOxta`), inclui Node.js + `oxtainfer-cli.exe` embutidos, cria atalhos e usa `app.disableHardwareAcceleration()` (**0 MiB VRAM** gastos pela interface).
+- **Pacote portátil ZIP:** [`CodeOxta-Portable-Win64.zip`](https://github.com/vitorGgC569/CodeOxta/releases/latest)
+  - Basta extrair e abrir `Iniciar-CodeOxta.bat` (ou `Diagnostico-Hardware.bat`).
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
-- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
-- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
+Veja mais detalhes técnicos e comandos de build no [Guia PT-BR](./README_OXTA.md).
 
-## Install
+## Modelos disponíveis no seletor único Oxta
 
-### Desktop app
+| ID                     | Modelo                                | Tamanho   | Observação                                                      |
+| ---------------------- | ------------------------------------- | --------- | --------------------------------------------------------------- |
+| `qwen4-35b-a3b`        | **Qwen4-35B-A3B (Padrão)**            | 26,76 GiB | MoE 35B ativo 3B (`UD-IQ3_XXS`, 2 shards) · `0 host spill`      |
+| `qwen3-4b`             | **Qwen3-4B (Ultra-Rápido 100% VRAM)** | 2,33 GiB  | Denso 4B `Q4_K_M` · cabe 100% na VRAM em GPUs a partir de 4 GiB |
+| `qwen3-8b`             | Qwen3-8B (Rápido · Denso)             | 3,18 GiB  | Denso 8B `UD-IQ3_XXS` · equilíbrio entre qualidade e velocidade |
+| `muse-glimmer-1.5-30b` | Muse-Glimmer-1.5-30B (Denso)          | 12,22 GiB | Denso 30B SWA+NoPE · motor Universal v3                         |
 
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
+Ao selecionar um modelo ainda não baixado, o CodeOxta faz download retomável com validação de cabeçalho `GGUF` em `%LOCALAPPDATA%\OxtaInfer\models\`.
 
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
+## Thinking Mode e Ferramentas Locais
 
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+- **Thinking Mode (`Off` / `Low` / `High` / `XHigh`):** modelos _thinking_ (como `qwen4-35b-a3b`) separam o raciocínio (`Thought`) da resposta final; modelos _instruct_ não-thinking (como `qwen3-4b`) respondem direto fora do `Thought`, sem desperdiçar tokens.
+- **Indicador discreto de `tok/s`:** durante o _thinking_ e o streaming da resposta, um contador sutil (`tok/s · N tok`) exibe o ritmo real de geração (ignorando mensagens de preparo/carregamento do modelo).
+- **Auto-split Vulkan (`0 host spill`):** detecta automaticamente a VRAM livre da GPU para ajustar quantas camadas ficam na GPU sem transbordar para a memória do sistema.
+- **Ferramentas locais ACP:** `read_file`, `write_file`, `edit_file`, `list_files`, `grep` e `run_command`, enviadas de forma compacta e condicional (dispensadas em saudações e conversas sem projeto para acelerar o primeiro token e evitar `<tool_call>` indevido).
 
-### Command line
+## Atualizações Automáticas
 
-This installs the `t3` command. Run `t3` to start the server and open the web app.
+O aplicativo desktop verifica automaticamente novas releases em [`github.com/vitorGgC569/CodeOxta/releases`](https://github.com/vitorGgC569/CodeOxta/releases) e permite checar manualmente em **CodeOxta → Verificar Atualizações...**.
 
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
-```
+## Licença
 
-On Windows, in PowerShell:
+O código-fonte deste repositório está sob a [Licença MIT](./LICENSE). O motor nativo OxtaInfer é distribuído apenas como binário compilado (`bin/oxtainfer-cli.exe`) para uso local.
 
-```powershell
-irm https://t3.codes/install.ps1 | iex
-```
+---
 
-To try it once without an install, run `npx t3@latest`.
-
-### Phone
-
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
-
-### Sign in to an agent
-
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
-
-## "Wait, what are you selling me?"
-
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
-
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
-
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Contributing
-
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
-
-## License
-
-The source code in this repository is licensed under the [MIT License](./LICENSE).
-
-## Trademarks and forks
-
-The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
-
-If you fork, redistribute, or build on T3 Code's source code:
-
-- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
-
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
-
-See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+<p align="center">
+  <sub>Based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> (MIT License).</sub>
+</p>

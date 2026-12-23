@@ -1,0 +1,992 @@
+#!/usr/bin/env node
+/**
+ * Self-contained ACP v1 stdio agent bridging CodeOxta <-> OxtaInfer Daemon.
+ * Uses Node.js built-ins only and scopes local coding tools to session.cwd.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
+import * as NodeURL from "node:url";
+
+const DEFAULT_DAEMON_URL = (process.env.OXTAINFER_DAEMON_URL || "http://127.0.0.1:8080").replace(
+  /\/+$/,
+  "",
+);
+const DEFAULT_MODEL_ID = "qwen4-35b-a3b";
+const MAX_TOOL_ITERATIONS = 12;
+const MAX_TOOL_OUTPUT_CHARS = 16_000;
+
+const CATALOG = [
+  { id: "qwen4-35b-a3b", name: "Qwen4-35B-A3B (Padrão · OxtaInfer)" },
+  { id: "qwen3-4b", name: "Qwen3-4B (Ultra-Rápido 100% VRAM)" },
+  { id: "qwen3-8b", name: "Qwen3-8B (Rápido · Denso IQ3_XXS)" },
+  { id: "muse-glimmer-1.5-30b", name: "Muse-Glimmer-1.5-30B (Denso)" },
+];
+
+const THINKING_OPTIONS = [
+  { value: "off", name: "Off" },
+  { value: "low", name: "Low" },
+  { value: "high", name: "High" },
+  { value: "xhigh", name: "XHigh" },
+];
+
+const CODING_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read a workspace file.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          start_line: { type: "integer" },
+          end_line: { type: "integer" },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description: "Write a workspace file.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          content: { type: "string" },
+        },
+        required: ["path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description: "Replace exact text in a workspace file.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          target: { type: "string" },
+          replacement: { type: "string" },
+        },
+        required: ["path", "target", "replacement"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_files",
+      description: "List files in a workspace folder.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "grep",
+      description: "Search text in workspace files.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string" },
+          path: { type: "string" },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description: "Run a shell command in the workspace.",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string" },
+        },
+        required: ["command"],
+      },
+    },
+  },
+];
+
+const SYSTEM_PROMPT_BASE =
+  "Você é o CodeOxta, assistente de programação local (OxtaInfer). Responda de forma clara, direta e em português quando o usuário falar em português.";
+
+const SYSTEM_PROMPT_WITH_TOOLS = `${SYSTEM_PROMPT_BASE} Use as ferramentas disponíveis apenas quando precisar ler, editar, criar ou listar arquivos do projeto ou executar comandos.`;
+
+const GREETING_RE =
+  /^\s*(oi|olá|ola|opa|eae|e aí|eai|hey|hi|hello|bom dia|boa tarde|boa noite|tudo bem|td bem|beleza|blz|valeu|obrigado|obrigada|thanks|ok|okay|teste|test)[!?.…\s]*$/i;
+
+const EXPLICIT_TOOL_INTENT_RE =
+  /\b(arquivo|arquivos|file|files|pasta|folder|diretório|diretorio|dir|projeto|repo|repositório|repositorio|código no|leia|ler|read|abra|abrir|edite|editar|edit|altere|alterar|salve|salvar|grave|gravar|liste|listar|list|procure|buscar|busca|grep|comando|command|terminal|shell|powershell|bash|git|npm|pnpm|cargo|node|python|teste|testes|run|execute|executar|rodar|crie o arquivo|criar arquivo|escreva no arquivo|salve em)\b/i;
+
+function isScratchWorkspace(cwd) {
+  const normalized = String(cwd || "")
+    .replaceAll("\\", "/")
+    .toLowerCase();
+  if (!normalized) return true;
+  if (
+    normalized.includes("/.t3/scratch") ||
+    normalized.includes("/t3code/scratch") ||
+    normalized.includes("/codeoxta/scratch") ||
+    normalized.includes("/appdata/local/temp") ||
+    normalized.includes("/tmp/")
+  ) {
+    return true;
+  }
+  try {
+    const entries = NodeFS.readdirSync(cwd);
+    return entries.length === 0;
+  } catch {
+    return true;
+  }
+}
+
+function shouldAttachTools(session, userText) {
+  const text = String(userText || "").trim();
+  if (!text || GREETING_RE.test(text)) return false;
+  if (EXPLICIT_TOOL_INTENT_RE.test(text)) return true;
+  if (isScratchWorkspace(session.cwd)) return false;
+  return true;
+}
+
+function resolveBinaryPath() {
+  if (process.env.OXTAINFER_BINARY_PATH && process.env.OXTAINFER_BINARY_PATH.trim().length > 0) {
+    return process.env.OXTAINFER_BINARY_PATH.trim();
+  }
+  const here = NodeURL.fileURLToPath(new URL(".", import.meta.url));
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone stdio agent outside Effect runtime
+  const exeName = process.platform === "win32" ? "oxtainfer-cli.exe" : "oxtainfer-cli";
+  const candidates = [];
+  if (process.env.OXTAINFER_APP_ROOT && process.env.OXTAINFER_APP_ROOT.trim().length > 0) {
+    candidates.push(NodePath.resolve(process.env.OXTAINFER_APP_ROOT.trim(), "bin", exeName));
+  }
+  candidates.push(
+    NodePath.resolve(here, "../../../..", "bin", exeName),
+    NodePath.resolve(here, "../../..", "bin", exeName),
+    NodePath.resolve(process.cwd(), "bin", exeName),
+  );
+  for (const candidate of candidates) {
+    if (NodeFS.existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+
+function send(msg) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
+}
+
+function sendUpdate(sessionId, update) {
+  send({ method: "session/update", params: { sessionId, update } });
+}
+
+function sendThought(sessionId, text) {
+  sendUpdate(sessionId, {
+    sessionUpdate: "agent_thought_chunk",
+    content: { type: "text", text },
+  });
+}
+
+function sendText(sessionId, text) {
+  sendUpdate(sessionId, {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+  });
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function truncate(text, max = MAX_TOOL_OUTPUT_CHARS) {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n...[truncado: ${text.length - max} caracteres omitidos]`;
+}
+
+function resolveWorkspacePath(cwd, targetPath) {
+  const root = NodePath.resolve(cwd);
+  const candidate = NodePath.resolve(root, targetPath || ".");
+  const rel = NodePath.relative(root, candidate);
+  if (rel.startsWith("..") || NodePath.isAbsolute(rel)) {
+    throw new Error(`Acesso negado fora do workspace: ${targetPath}`);
+  }
+  return candidate;
+}
+
+function walkFiles(dir, root, out, limit = 200) {
+  if (out.length >= limit) return;
+  let entries;
+  try {
+    entries = NodeFS.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (out.length >= limit) return;
+    if (
+      entry.name === "node_modules" ||
+      entry.name === ".git" ||
+      entry.name === "dist" ||
+      entry.name.startsWith("target")
+    ) {
+      continue;
+    }
+    const full = NodePath.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, root, out, limit);
+    } else if (entry.isFile()) {
+      out.push(NodePath.relative(root, full).replaceAll("\\", "/"));
+    }
+  }
+}
+
+async function executeTool(cwd, name, rawArgs, signal) {
+  let args = {};
+  if (typeof rawArgs === "string") {
+    try {
+      args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+    } catch (err) {
+      return { ok: false, output: `Argumentos JSON inválidos para ${name}: ${err.message}` };
+    }
+  } else if (rawArgs && typeof rawArgs === "object") {
+    args = rawArgs;
+  }
+
+  try {
+    switch (name) {
+      case "read_file": {
+        const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        const content = NodeFS.readFileSync(full, "utf8");
+        const startLine = Number.isInteger(args.start_line) ? Math.max(1, args.start_line) : null;
+        const endLine = Number.isInteger(args.end_line) ? Math.max(1, args.end_line) : null;
+        if (startLine !== null || endLine !== null) {
+          const lines = content.split(/\r?\n/);
+          const from = (startLine ?? 1) - 1;
+          const to = endLine !== null ? Math.min(lines.length, endLine) : lines.length;
+          const slice = lines
+            .slice(from, to)
+            .map((line, i) => `${from + i + 1}: ${line}`)
+            .join("\n");
+          return { ok: true, output: truncate(slice) };
+        }
+        return { ok: true, output: truncate(content) };
+      }
+      case "write_file": {
+        const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+        NodeFS.writeFileSync(full, String(args.content ?? ""), "utf8");
+        return {
+          ok: true,
+          output: `Arquivo salvo: ${NodePath.relative(cwd, full).replaceAll("\\", "/")}`,
+        };
+      }
+      case "edit_file": {
+        const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        const target = String(args.target ?? "");
+        const replacement = String(args.replacement ?? "");
+        const current = NodeFS.readFileSync(full, "utf8");
+        const idx = current.indexOf(target);
+        if (idx === -1) {
+          return { ok: false, output: `Trecho alvo não encontrado em ${args.path}` };
+        }
+        const updated = current.slice(0, idx) + replacement + current.slice(idx + target.length);
+        NodeFS.writeFileSync(full, updated, "utf8");
+        return {
+          ok: true,
+          output: `Arquivo editado: ${NodePath.relative(cwd, full).replaceAll("\\", "/")}`,
+        };
+      }
+      case "list_files": {
+        const dir = resolveWorkspacePath(cwd, String(args.path ?? "."));
+        const entries = NodeFS.readdirSync(dir, { withFileTypes: true }).map((e) =>
+          e.isDirectory() ? `${e.name}/` : e.name,
+        );
+        return { ok: true, output: truncate(entries.sort().join("\n") || "(pasta vazia)") };
+      }
+      case "grep": {
+        const pattern = String(args.pattern ?? "");
+        const searchRoot = resolveWorkspacePath(cwd, String(args.path ?? "."));
+        let regex;
+        try {
+          regex = new RegExp(pattern, "i");
+        } catch {
+          regex = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        }
+        const files = [];
+        walkFiles(searchRoot, cwd, files, 300);
+        const matches = [];
+        for (const rel of files) {
+          if (matches.length >= 80) break;
+          const full = NodePath.join(cwd, rel);
+          let text;
+          try {
+            const stat = NodeFS.statSync(full);
+            if (stat.size > 512_000) continue;
+            text = NodeFS.readFileSync(full, "utf8");
+          } catch {
+            continue;
+          }
+          const lines = text.split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            if (regex.test(lines[i])) {
+              matches.push(`${rel}:${i + 1}: ${lines[i].slice(0, 200)}`);
+              if (matches.length >= 80) break;
+            }
+          }
+        }
+        return {
+          ok: true,
+          output: truncate(matches.join("\n") || "Nenhuma ocorrência encontrada."),
+        };
+      }
+      case "run_command": {
+        const cmd = String(args.command ?? "").trim();
+        if (!cmd) return { ok: false, output: "Comando vazio." };
+        return await new Promise((resolve) => {
+          // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone stdio agent outside Effect runtime
+          const isWin = process.platform === "win32";
+          const child = NodeChildProcess.spawn(
+            isWin ? "powershell.exe" : "sh",
+            isWin ? ["-NoProfile", "-Command", cmd] : ["-lc", cmd],
+            { cwd, stdio: ["ignore", "pipe", "pipe"] },
+          );
+          let stdout = "";
+          let stderr = "";
+          const timer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+          }, 30_000);
+          const onAbort = () => {
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+          child.stdout?.on("data", (d) => {
+            if (stdout.length < MAX_TOOL_OUTPUT_CHARS) stdout += d.toString("utf8");
+          });
+          child.stderr?.on("data", (d) => {
+            if (stderr.length < MAX_TOOL_OUTPUT_CHARS) stderr += d.toString("utf8");
+          });
+          child.on("close", (code) => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            const combined = [stdout, stderr ? `\n[stderr]\n${stderr}` : ""].join("").trim();
+            resolve({
+              ok: code === 0,
+              output: truncate(combined || `(exit code ${code ?? -1})`),
+            });
+          });
+          child.on("error", (err) => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            resolve({ ok: false, output: `Erro executando comando: ${err.message}` });
+          });
+        });
+      }
+      default:
+        return { ok: false, output: `Ferramenta desconhecida: ${name}` };
+    }
+  } catch (err) {
+    return { ok: false, output: `Erro em ${name}: ${err.message}` };
+  }
+}
+
+function toolKind(name) {
+  switch (name) {
+    case "read_file":
+      return "read";
+    case "write_file":
+    case "edit_file":
+      return "edit";
+    case "grep":
+    case "list_files":
+      return "search";
+    case "run_command":
+      return "execute";
+    default:
+      return "other";
+  }
+}
+
+function modelConfigOptions(session) {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: session.model,
+      options: CATALOG.map((m) => ({ value: m.id, name: m.name })),
+    },
+    {
+      id: "thinking",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: session.thinking,
+      options: THINKING_OPTIONS,
+    },
+  ];
+}
+
+async function fetchStatus(signal) {
+  try {
+    const res = await fetch(`${DEFAULT_DAEMON_URL}/api/status`, { signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+let ensureDaemonPromise = null;
+async function ensureDaemonRunning() {
+  const alive = await fetchStatus();
+  if (alive) return alive;
+  if (ensureDaemonPromise) return ensureDaemonPromise;
+
+  ensureDaemonPromise = (async () => {
+    try {
+      const bin = resolveBinaryPath();
+      if (!NodeFS.existsSync(bin)) {
+        throw new Error(`Binário OxtaInfer não encontrado em ${bin}`);
+      }
+      const parsed = new URL(DEFAULT_DAEMON_URL);
+      const host = parsed.hostname || "127.0.0.1";
+      const port = parsed.port || "8080";
+      const child = NodeChildProcess.spawn(
+        bin,
+        ["daemon", "--host", host, "--port", String(port)],
+        {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        },
+      );
+      child.unref();
+
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        const st = await fetchStatus();
+        if (st) return st;
+        await sleep(300);
+      }
+      throw new Error(`OxtaInfer daemon não respondeu em ${DEFAULT_DAEMON_URL} após 20s.`);
+    } finally {
+      ensureDaemonPromise = null;
+    }
+  })();
+
+  return ensureDaemonPromise;
+}
+
+function triggerPrepareNonBlocking(model) {
+  ensureDaemonRunning()
+    .then(() =>
+      fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model }),
+      }),
+    )
+    .catch(() => {});
+}
+
+async function waitUntilModelReady(sessionId, model, signal) {
+  let st = await ensureDaemonRunning();
+  if (st.phase === "ready" && st.active_model === model) {
+    return st;
+  }
+  const label = CATALOG.find((m) => m.id === model)?.name ?? model;
+  if (st.active_model !== model || (st.phase !== "downloading" && st.phase !== "loading")) {
+    await fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal,
+    }).catch(() => {});
+  }
+
+  let lastPhase = "";
+  let lastPctBucket = -1;
+  while (!signal.aborted) {
+    st = await fetchStatus(signal);
+    if (st) {
+      if (st.phase === "ready" && st.active_model === model) {
+        const spill = st.host_spill_bytes ?? 0;
+        const vram =
+          typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
+        sendThought(
+          sessionId,
+          `Modelo pronto: ${label} (${vram} MiB VRAM, host spill ${spill} B)\n`,
+        );
+        return st;
+      }
+      if (st.phase === "error" && st.active_model === model) {
+        throw new Error(st.message || `Erro preparando modelo ${model}`);
+      }
+      // If daemon finished preparing a different model, trigger prepare for our requested model.
+      if (st.active_model !== model && st.phase !== "downloading" && st.phase !== "loading") {
+        await fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model }),
+          signal,
+        }).catch(() => {});
+      }
+      const phaseKey = `${st.phase}:${st.active_model ?? ""}`;
+      if (st.phase === "downloading") {
+        const rawPct = typeof st.progress_pct === "number" ? st.progress_pct : 0;
+        const pctBucket = Math.floor(rawPct / 10);
+        if (phaseKey !== lastPhase || pctBucket >= lastPctBucket + 1) {
+          const pct = rawPct.toFixed(0);
+          const speed = typeof st.mb_per_s === "number" ? st.mb_per_s.toFixed(1) : "0.0";
+          const dl = typeof st.downloaded_mb === "number" ? st.downloaded_mb.toFixed(0) : "0";
+          const tot = typeof st.total_mb === "number" ? st.total_mb.toFixed(0) : "?";
+          const activeLabel =
+            st.active_model && st.active_model !== model ? `${st.active_model} -> ${label}` : label;
+          sendThought(
+            sessionId,
+            `Preparando modelo ${activeLabel}: baixando ${pct}% (${dl}/${tot} MB, ${speed} MB/s)...\n`,
+          );
+          lastPhase = phaseKey;
+          lastPctBucket = pctBucket;
+        }
+      } else if (phaseKey !== lastPhase) {
+        const activeLabel =
+          st.active_model && st.active_model !== model ? `${st.active_model} -> ${label}` : label;
+        sendThought(
+          sessionId,
+          `Preparando modelo ${activeLabel}: carregando na GPU (0 host spill)...\n`,
+        );
+        lastPhase = phaseKey;
+        lastPctBucket = -1;
+      }
+    }
+    await sleep(1200, signal);
+  }
+  return null;
+}
+
+function compactMessages(messages, maxChars = 11_000) {
+  if (messages.length <= 2) return messages;
+  const sys = messages[0]?.role === "system" ? messages[0] : null;
+  const rest = sys ? messages.slice(1) : messages.slice();
+  const totalLen = (arr) =>
+    arr.reduce((acc, m) => {
+      const c =
+        typeof m.content === "string"
+          ? m.content.length
+          : m.content
+            ? JSON.stringify(m.content).length
+            : 0;
+      const t = m.tool_calls ? JSON.stringify(m.tool_calls).length : 0;
+      return acc + c + t + 32;
+    }, 0);
+
+  let budget =
+    maxChars - (sys ? (typeof sys.content === "string" ? sys.content.length : 0) + 32 : 0);
+  if (budget < 1000) budget = 1000;
+
+  // First pass: trim oversized older tool responses while keeping the latest 2 messages intact.
+  const copy = rest.map((m, i) => {
+    if (
+      m.role === "tool" &&
+      i < rest.length - 2 &&
+      typeof m.content === "string" &&
+      m.content.length > 800
+    ) {
+      return { ...m, content: `${m.content.slice(0, 600)}\n...[saída antiga compactada]` };
+    }
+    return m;
+  });
+
+  // Second pass: drop oldest non-system messages until under budget (always keep last message).
+  while (copy.length > 1 && totalLen(copy) > budget) {
+    copy.shift();
+  }
+  // Avoid orphaned leading tool responses after trimming an assistant tool_call turn.
+  while (copy.length > 1 && copy[0].role === "tool") {
+    copy.shift();
+  }
+  return sys ? [sys, ...copy] : copy;
+}
+
+function extractPromptText(prompt) {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return "";
+  return prompt
+    .map((block) => {
+      if (typeof block === "string") return block;
+      if (block && typeof block === "object") {
+        if (typeof block.text === "string") return block.text;
+        if (block.resource && typeof block.resource.text === "string") return block.resource.text;
+      }
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function streamCompletion(sessionId, session, attachTools, signal) {
+  const maxTokens = session.thinking === "off" ? 2048 : 3072;
+  const sysContent = attachTools ? SYSTEM_PROMPT_WITH_TOOLS : SYSTEM_PROMPT_BASE;
+  const messagesWithSys = [
+    { role: "system", content: sysContent },
+    ...session.messages.filter((m) => m.role !== "system"),
+  ];
+  const compactedMessages = compactMessages(messagesWithSys, 11_000);
+  const body = {
+    model: session.model,
+    messages: compactedMessages,
+    stream: true,
+    max_tokens: maxTokens,
+    enable_thinking: session.thinking !== "off",
+    reasoning_effort: session.thinking,
+  };
+  if (attachTools) {
+    body.tools = CODING_TOOLS;
+  }
+  const res = await fetch(`${DEFAULT_DAEMON_URL}/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal,
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`OxtaInfer HTTP ${res.status}: ${errText || res.statusText}`);
+  }
+
+  let assistantText = "";
+  let reasoningText = "";
+  const toolMap = new Map();
+  let finishReason = null;
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buffer.indexOf("\n")) !== -1) {
+      const rawLine = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (!rawLine.startsWith("data:")) continue;
+      const dataStr = rawLine.slice(5).trim();
+      if (dataStr === "[DONE]") continue;
+      let chunk;
+      try {
+        chunk = JSON.parse(dataStr);
+      } catch {
+        continue;
+      }
+      if (chunk.error) {
+        const msg =
+          typeof chunk.error === "string"
+            ? chunk.error
+            : chunk.error.message || JSON.stringify(chunk.error);
+        throw new Error(`OxtaInfer daemon error: ${msg}`);
+      }
+      const choice = chunk.choices?.[0];
+      if (!choice) continue;
+      const delta = choice.delta ?? {};
+      if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+        reasoningText += delta.reasoning_content;
+        sendThought(sessionId, delta.reasoning_content);
+      }
+      if (typeof delta.content === "string" && delta.content.length > 0) {
+        assistantText += delta.content;
+        sendText(sessionId, delta.content);
+      }
+      if (Array.isArray(delta.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          const idx = typeof tc.index === "number" ? tc.index : 0;
+          const prev = toolMap.get(idx) ?? {
+            id: tc.id || `call_oxta_${idx + 1}`,
+            name: "",
+            arguments: "",
+          };
+          if (tc.id) prev.id = tc.id;
+          if (tc.function?.name) prev.name += tc.function.name;
+          if (typeof tc.function?.arguments === "string") prev.arguments += tc.function.arguments;
+          toolMap.set(idx, prev);
+        }
+      }
+      if (choice.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+    }
+  }
+
+  const toolCalls = [...toolMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, tc]) => tc)
+    .filter((tc) => tc.name.length > 0);
+
+  return { assistantText, reasoningText, toolCalls, finishReason };
+}
+
+function runAgent() {
+  const sessions = new Map();
+
+  const openSession = (sessionId, cwd) => {
+    const existing = sessions.get(sessionId);
+    if (existing) return existing;
+    const s = {
+      cwd: typeof cwd === "string" && cwd.trim().length > 0 ? cwd : process.cwd(),
+      model: DEFAULT_MODEL_ID,
+      thinking: "off",
+      messages: [],
+      cancel: undefined,
+    };
+    sessions.set(sessionId, s);
+    return s;
+  };
+
+  const applyModel = (session, modelId) => {
+    const next =
+      typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : DEFAULT_MODEL_ID;
+    if (!CATALOG.some((m) => m.id === next)) {
+      throw Object.assign(new Error(`Modelo OxtaInfer desconhecido: ${next}`), { code: -32602 });
+    }
+    session.model = next;
+    triggerPrepareNonBlocking(next);
+  };
+
+  const handleRequest = async (message) => {
+    const params = message.params ?? {};
+    switch (message.method) {
+      case "initialize":
+        return {
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: false, audio: false, embeddedContext: true },
+          },
+          authMethods: [],
+          agentInfo: { name: "oxtainfer-acp", version: "1.2.0" },
+        };
+      case "authenticate":
+      case "session/set_mode":
+        return {};
+      case "session/new":
+      case "session/load":
+      case "session/resume": {
+        const sessionId =
+          message.method === "session/new" ? NodeCrypto.randomUUID() : String(params.sessionId);
+        const session = openSession(sessionId, params.cwd);
+        triggerPrepareNonBlocking(session.model);
+        return {
+          ...(message.method === "session/new" ? { sessionId } : {}),
+          configOptions: modelConfigOptions(session),
+          models: {
+            currentModelId: session.model,
+            availableModels: CATALOG.map((m) => ({ modelId: m.id, name: m.name })),
+          },
+        };
+      }
+      case "session/set_model": {
+        const session = sessions.get(String(params.sessionId));
+        if (!session) throw Object.assign(new Error("Unknown session"), { code: -32602 });
+        applyModel(session, params.modelId);
+        sendUpdate(String(params.sessionId), {
+          sessionUpdate: "config_option_update",
+          configOptions: modelConfigOptions(session),
+        });
+        return {};
+      }
+      case "session/set_config_option": {
+        const sessionId = String(params.sessionId);
+        const session = sessions.get(sessionId);
+        if (!session) throw Object.assign(new Error("Unknown session"), { code: -32602 });
+        const configId = String(params.configId ?? params.id ?? "");
+        if (configId === "model") {
+          applyModel(session, params.value);
+        } else if (configId === "thinking") {
+          const val = String(params.value ?? "off");
+          if (THINKING_OPTIONS.some((o) => o.value === val)) {
+            session.thinking = val;
+          }
+        }
+        return { configOptions: modelConfigOptions(session) };
+      }
+      case "session/prompt": {
+        const sessionId = String(params.sessionId);
+        const session = sessions.get(sessionId);
+        if (!session)
+          throw Object.assign(new Error(`Unknown session ${sessionId}`), { code: -32602 });
+        const userText = extractPromptText(params.prompt);
+        const controller = new AbortController();
+        session.cancel = () => controller.abort();
+        session.messages.push({ role: "user", content: userText });
+        try {
+          const ready = await waitUntilModelReady(sessionId, session.model, controller.signal);
+          if (!ready || controller.signal.aborted) {
+            return { stopReason: "cancelled" };
+          }
+
+          const attachTools = shouldAttachTools(session, userText);
+          for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
+            if (controller.signal.aborted) return { stopReason: "cancelled" };
+            const { assistantText, reasoningText, toolCalls } = await streamCompletion(
+              sessionId,
+              session,
+              attachTools,
+              controller.signal,
+            );
+            if (controller.signal.aborted) return { stopReason: "cancelled" };
+
+            if (toolCalls.length === 0) {
+              let finalText = assistantText;
+              if (finalText.trim().length === 0 && reasoningText.trim().length > 0) {
+                finalText = reasoningText.trim();
+                sendText(sessionId, finalText);
+              }
+              session.messages.push({ role: "assistant", content: finalText });
+              return { stopReason: "end_turn" };
+            }
+
+            const indexedToolCalls = toolCalls.map((tc, tcIdx) => ({
+              ...tc,
+              acpId: `call_oxta_${iter + 1}_${tcIdx + 1}_${NodeCrypto.randomUUID().slice(0, 6)}`,
+            }));
+
+            session.messages.push({
+              role: "assistant",
+              content: assistantText || null,
+              tool_calls: indexedToolCalls.map((tc) => ({
+                id: tc.acpId,
+                type: "function",
+                function: { name: tc.name, arguments: tc.arguments },
+              })),
+            });
+
+            for (const tc of indexedToolCalls) {
+              if (controller.signal.aborted) return { stopReason: "cancelled" };
+              let parsedInput = {};
+              try {
+                parsedInput = tc.arguments.trim() ? JSON.parse(tc.arguments) : {};
+              } catch {
+                parsedInput = { raw: tc.arguments };
+              }
+              const title = parsedInput.path
+                ? `${tc.name} ${parsedInput.path}`
+                : parsedInput.command
+                  ? `${tc.name}: ${String(parsedInput.command).slice(0, 60)}`
+                  : tc.name;
+              sendUpdate(sessionId, {
+                sessionUpdate: "tool_call",
+                toolCallId: tc.acpId,
+                title,
+                kind: toolKind(tc.name),
+                status: "in_progress",
+                rawInput: parsedInput,
+              });
+              const result = await executeTool(
+                session.cwd,
+                tc.name,
+                tc.arguments,
+                controller.signal,
+              );
+              sendUpdate(sessionId, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: tc.acpId,
+                status: result.ok ? "completed" : "failed",
+                content: [{ type: "content", content: { type: "text", text: result.output } }],
+              });
+              session.messages.push({
+                role: "tool",
+                tool_call_id: tc.acpId,
+                name: tc.name,
+                content: result.output,
+              });
+            }
+          }
+          return { stopReason: "max_turn_requests" };
+        } catch (err) {
+          if (controller.signal.aborted || err?.name === "AbortError") {
+            return { stopReason: "cancelled" };
+          }
+          throw err;
+        } finally {
+          session.cancel = undefined;
+        }
+      }
+      case "session/close": {
+        const sessionId = String(params.sessionId);
+        const session = sessions.get(sessionId);
+        session?.cancel?.();
+        sessions.delete(sessionId);
+        return {};
+      }
+      default:
+        throw Object.assign(new Error(`Method not found: ${message.method}`), { code: -32601 });
+    }
+  };
+
+  const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on("line", (line) => {
+    if (line.trim().length === 0) return;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      process.stderr.write("oxtainfer-acp ignored invalid JSON line\n");
+      return;
+    }
+    if (message.method === undefined) return;
+    if (message.id === undefined || message.id === null) {
+      if (message.method === "session/cancel") {
+        sessions.get(String(message.params?.sessionId))?.cancel?.();
+      }
+      return;
+    }
+    const id = message.id;
+    handleRequest(message).then(
+      (result) => send({ id, result }),
+      (error) =>
+        send({
+          id,
+          error: {
+            code: typeof error?.code === "number" ? error.code : -32603,
+            message: String(error?.message ?? error),
+          },
+        }),
+    );
+  });
+}
+
+runAgent();

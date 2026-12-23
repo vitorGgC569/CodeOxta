@@ -33,6 +33,8 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import { MochiMascot } from "../MochiMascot";
+import { StreamTokenRateBadge } from "./StreamTokenRateBadge";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -111,6 +113,12 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
+        {row.message.streaming ? (
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <MochiMascot state="responding" className="h-6 w-auto shrink-0" />
+            <StreamTokenRateBadge trackKey={`message:${row.message.id}`} text={text} active />
+          </div>
+        ) : null}
         {!row.showAssistantMeta &&
         !row.assistantMetaBelow &&
         row.projectedItem?.item.status === "interrupted" ? (

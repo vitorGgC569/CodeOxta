@@ -8,7 +8,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
 import { memo, useRef, useState, useSyncExternalStore } from "react";
-import { InfoIcon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
+import { MochiMascot } from "../MochiMascot";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
 import type { MessageResolver } from "../../i18n/messages";
@@ -220,7 +221,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
     return (
       <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3">
         <Alert role="status" surface="glass" controlAlignment="first-line">
-          <InfoIcon />
+          <MochiMascot state="sleeping" className="size-7 shrink-0" />
           <AlertTitle>
             {setup === "install"
               ? gt`${{ provider: providerName }} is not set up on ${{ computer }}`
@@ -273,7 +274,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
         surface="glass"
         controlAlignment="first-line"
       >
-        <InfoIcon />
+        <MochiMascot state={isWarning ? "sleeping" : "error"} className="size-7 shrink-0" />
         <AlertTitle>{title}</AlertTitle>
         <AlertDescription>
           <div className="flex flex-col gap-2">

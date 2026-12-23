@@ -41,6 +41,11 @@ artifacts/mobile-behavior/
 scripts/.e2e/
 .github/pr-assets/
 native/**/target/
+dist-friend/
+dist-installer/
+desktop-oxta/stage/
+*.gguf
+*.gguf.part
 node_modules/
 .alchemy/
 *.log

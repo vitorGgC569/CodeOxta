@@ -1,0 +1,769 @@
+"use strict";
+
+const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
+const childProcess = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const os = require("node:os");
+const path = require("node:path");
+
+const pkg = require("./package.json");
+const APP_VERSION = String(pkg.version || "1.2.0");
+const GITHUB_REPO = "vitorGgC569/CodeOxta";
+const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
+
+// Zero VRAM used by Chromium so the GTX 970 keeps full fast-VRAM headroom for OxtaInfer.
+app.disableHardwareAcceleration();
+
+function getArgValue(name) {
+  const prefix = `${name}=`;
+  const idx = process.argv.indexOf(name);
+  if (idx !== -1 && idx + 1 < process.argv.length) return process.argv[idx + 1];
+  const hit = process.argv.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : undefined;
+}
+
+const SMOKE_TEST = process.argv.includes("--smoke-test");
+const SERVER_PORT = Number(getArgValue("--smoke-port") || process.env.CODEOXTA_PORT || "3773");
+const SMOKE_BASE_DIR = getArgValue("--smoke-base-dir");
+const DAEMON_URL = (process.env.OXTAINFER_DAEMON_URL || "http://127.0.0.1:8080").replace(
+  /\/+$/,
+  "",
+);
+
+let DAEMON_HOST = "127.0.0.1";
+let DAEMON_PORT = "8080";
+try {
+  const u = new URL(DAEMON_URL);
+  if (u.hostname) DAEMON_HOST = u.hostname;
+  if (u.port) DAEMON_PORT = u.port;
+} catch {}
+
+if (!SMOKE_TEST) {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+    process.exit(0);
+  }
+}
+
+const PAYLOAD_ROOT = app.isPackaged
+  ? path.join(process.resourcesPath, "payload")
+  : path.resolve(__dirname, "..", "dist-friend", "CodeOxta-Portable");
+
+const NODE_EXE = path.join(PAYLOAD_ROOT, "runtime", "node.exe");
+const OXTA_BIN = path.join(PAYLOAD_ROOT, "bin", "oxtainfer-cli.exe");
+const SERVER_ENTRY = path.join(PAYLOAD_ROOT, "apps", "server", "dist", "bin.mjs");
+const LOCAL_OXTA_DIR = path.join(
+  process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+  "OxtaInfer",
+);
+const MODELS_DIR = path.join(LOCAL_OXTA_DIR, "models");
+const DAEMON_LOG = path.join(LOCAL_OXTA_DIR, "daemon.log");
+
+let splashWin = null;
+let mainWin = null;
+let serverProc = null;
+let daemonProc = null;
+let startedDaemon = false;
+let currentAppUrl = `http://127.0.0.1:${SERVER_PORT}`;
+let isQuitting = false;
+
+function httpGetJson(url, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      let data = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => (data += c));
+      res.on("end", () => {
+        try {
+          resolve({
+            ok: res.statusCode >= 200 && res.statusCode < 300,
+            status: res.statusCode,
+            json: JSON.parse(data),
+          });
+        } catch {
+          resolve({ ok: false, status: res.statusCode, raw: data });
+        }
+      });
+    });
+    req.on("error", () => resolve({ ok: false }));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ ok: false });
+    });
+  });
+}
+
+function httpPostJson(url, bodyObj, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify(bodyObj || {});
+    const req = http.request(
+      url,
+      {
+        method: "POST",
+        timeout: timeoutMs,
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (data += c));
+        res.on("end", () => {
+          try {
+            resolve({
+              ok: res.statusCode >= 200 && res.statusCode < 300,
+              status: res.statusCode,
+              json: JSON.parse(data),
+            });
+          } catch {
+            resolve({
+              ok: res.statusCode >= 200 && res.statusCode < 300,
+              status: res.statusCode,
+              raw: data,
+            });
+          }
+        });
+      },
+    );
+    req.on("error", (err) => resolve({ ok: false, error: err.message }));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ ok: false, error: "timeout" });
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+function httpCheckReady(url, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode >= 200 && res.statusCode < 400);
+    });
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function updateSplash(text, pct) {
+  if (!splashWin || splashWin.isDestroyed()) return;
+  const safeText = JSON.stringify(String(text || ""));
+  const safePct = Number(pct || 30);
+  splashWin.webContents
+    .executeJavaScript(`window.__setOxtaStatus && window.__setOxtaStatus(${safeText}, ${safePct})`)
+    .catch(() => {});
+}
+
+function ensureLocalDirs() {
+  try {
+    fs.mkdirSync(MODELS_DIR, { recursive: true });
+  } catch {}
+}
+
+async function ensureDaemonStarted() {
+  if (SMOKE_TEST) return;
+  const alive = await httpGetJson(`${DAEMON_URL}/api/status`, 1200);
+  if (alive.ok) return;
+  if (!fs.existsSync(OXTA_BIN)) {
+    throw new Error(`Motor OxtaInfer nao encontrado em:\n${OXTA_BIN}`);
+  }
+  ensureLocalDirs();
+  let outFd = "ignore";
+  try {
+    outFd = fs.openSync(DAEMON_LOG, "a");
+  } catch {}
+  daemonProc = childProcess.spawn(
+    OXTA_BIN,
+    ["daemon", "--host", DAEMON_HOST, "--port", String(DAEMON_PORT)],
+    {
+      cwd: PAYLOAD_ROOT,
+      windowsHide: true,
+      stdio: ["ignore", outFd, outFd],
+      env: { ...process.env, OXTAINFER_APP_ROOT: PAYLOAD_ROOT },
+    },
+  );
+  if (typeof outFd === "number") {
+    try {
+      fs.closeSync(outFd);
+    } catch {}
+  }
+  startedDaemon = true;
+  daemonProc.on("exit", () => {
+    daemonProc = null;
+  });
+
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline && !isQuitting) {
+    const check = await httpGetJson(`${DAEMON_URL}/api/status`, 1000);
+    if (check.ok) return;
+    await sleep(300);
+  }
+}
+
+async function startCodeOxtaServer() {
+  if (!fs.existsSync(NODE_EXE)) {
+    throw new Error(`Runtime Node.js nao encontrado em:\n${NODE_EXE}`);
+  }
+  if (!fs.existsSync(SERVER_ENTRY)) {
+    throw new Error(`Servidor CodeOxta nao encontrado em:\n${SERVER_ENTRY}`);
+  }
+
+  const alreadyUp = !SMOKE_TEST && (await httpCheckReady(`http://127.0.0.1:${SERVER_PORT}/`, 1000));
+  if (alreadyUp) {
+    return `http://127.0.0.1:${SERVER_PORT}`;
+  }
+
+  const args = [
+    SERVER_ENTRY,
+    "serve",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(SERVER_PORT),
+    "--no-browser",
+  ];
+  if (SMOKE_BASE_DIR) {
+    fs.mkdirSync(SMOKE_BASE_DIR, { recursive: true });
+    args.push("--base-dir", SMOKE_BASE_DIR);
+  }
+
+  let capturedPairingUrl = null;
+  let stderrTail = "";
+  serverProc = childProcess.spawn(NODE_EXE, args, {
+    cwd: PAYLOAD_ROOT,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      OXTAINFER_APP_ROOT: PAYLOAD_ROOT,
+      OXTAINFER_DAEMON_URL: DAEMON_URL,
+    },
+  });
+
+  const onStdout = (chunk) => {
+    const text = chunk.toString("utf8");
+    const match = /pairing\s*url:\s*(http:\/\/\S+)/i.exec(text);
+    if (match && match[1]) {
+      capturedPairingUrl = match[1].trim();
+    }
+  };
+  serverProc.stdout.on("data", onStdout);
+  serverProc.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
+  });
+  let exitCode = null;
+  serverProc.on("exit", (code) => {
+    exitCode = code;
+    serverProc = null;
+  });
+
+  const deadline = Date.now() + 35_000;
+  while (Date.now() < deadline && !isQuitting) {
+    if (exitCode !== null) {
+      throw new Error(
+        `Servidor CodeOxta encerrou prematuramente (codigo ${exitCode}).\n${stderrTail}`,
+      );
+    }
+    const ready = await httpCheckReady(`http://127.0.0.1:${SERVER_PORT}/`, 1000);
+    if (ready) {
+      // Wait up to 3s for stdout "Pairing URL: ..." line to flush right after listening.
+      const pairWait = Date.now() + 3000;
+      while (!capturedPairingUrl && Date.now() < pairWait) {
+        await sleep(150);
+      }
+      return capturedPairingUrl || `http://127.0.0.1:${SERVER_PORT}`;
+    }
+    await sleep(300);
+  }
+  throw new Error(
+    `Tempo esgotado aguardando servidor CodeOxta em http://127.0.0.1:${SERVER_PORT}.`,
+  );
+}
+
+function runDoctorDialog() {
+  if (!fs.existsSync(OXTA_BIN)) {
+    dialog.showErrorBox("OxtaInfer Doctor", `Binario nao encontrado:\n${OXTA_BIN}`);
+    return;
+  }
+  childProcess.execFile(
+    OXTA_BIN,
+    ["doctor"],
+    { windowsHide: true, timeout: 15_000 },
+    (err, stdout, stderr) => {
+      const output =
+        [stdout, stderr].filter(Boolean).join("\n").trim() || (err ? err.message : "Sem saida.");
+      dialog.showMessageBox(mainWin || undefined, {
+        type: err ? "warning" : "info",
+        title: "OxtaInfer - Diagnostico de Hardware",
+        message: "Diagnostico do Motor OxtaInfer (x86-64-v3)",
+        detail: output,
+        buttons: ["OK"],
+      });
+    },
+  );
+}
+
+async function showStatusDialog() {
+  const [st, hw] = await Promise.all([
+    httpGetJson(`${DAEMON_URL}/api/status`, 2500),
+    httpGetJson(`${DAEMON_URL}/api/hardware`, 2500),
+  ]);
+  if (!st.ok) {
+    dialog.showMessageBox(mainWin || undefined, {
+      type: "warning",
+      title: "OxtaInfer - Status",
+      message: "Daemon OxtaInfer nao esta respondendo.",
+      detail: `URL: ${DAEMON_URL}\nVerifique o log em:\n${DAEMON_LOG}`,
+    });
+    return;
+  }
+  const s = st.json || {};
+  const h = (hw.ok && hw.json) || {};
+  const lines = [
+    `Fase: ${s.phase || "?"}`,
+    `Modelo ativo: ${s.active_model || "(nenhum carregado)"}`,
+    `GPU: ${s.adapter_name || "(aguardando carga)"}`,
+    `VRAM alocada: ${typeof s.vram_allocated_mib === "number" ? s.vram_allocated_mib.toFixed(0) : "0"} MiB`,
+    `Host spill: ${s.host_spill_bytes ?? 0} bytes`,
+    `Modo Seguro GTX 970: ${s.gtx970_safe_mode ? "ATIVO (GPU_MOE=0)" : "INATIVO"}`,
+    `Threads CPU: ${h.cpu_threads ?? "?"} / ${h.logical_threads ?? "?"} (AVX2=${h.avx2 ? "SIM" : "NAO"})`,
+    `Ultima velocidade: ${typeof s.last_decode_tok_per_s === "number" ? s.last_decode_tok_per_s.toFixed(2) : "0.00"} tok/s`,
+    `Requisicoes: ${s.total_requests ?? 0}`,
+    `Pasta de modelos: ${s.models_dir || MODELS_DIR}`,
+  ];
+  dialog.showMessageBox(mainWin || undefined, {
+    type: "info",
+    title: "OxtaInfer - Status do Motor",
+    message: s.message || "OxtaInfer Daemon ativo",
+    detail: lines.join("\n"),
+  });
+}
+
+async function prepareQwen4() {
+  const res = await httpPostJson(`${DAEMON_URL}/api/models/prepare`, { model: "qwen4-35b-a3b" });
+  dialog.showMessageBox(mainWin || undefined, {
+    type: res.ok ? "info" : "warning",
+    title: "OxtaInfer - Qwen4-35B-A3B",
+    message: res.ok
+      ? "Preparacao de Qwen4-35B-A3B iniciada."
+      : "Nao foi possivel iniciar a preparacao do modelo.",
+    detail:
+      res.json?.message ||
+      res.error ||
+      "Acompanhe o progresso pelo Status do Motor ou enviando uma mensagem.",
+  });
+}
+
+async function unloadModel() {
+  const res = await httpPostJson(`${DAEMON_URL}/api/models/unload`, {});
+  dialog.showMessageBox(mainWin || undefined, {
+    type: res.ok ? "info" : "warning",
+    title: "OxtaInfer - Liberar VRAM",
+    message: res.ok ? "VRAM liberada com sucesso." : "Falha ao liberar VRAM.",
+    detail: res.json?.message || res.error || "",
+  });
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || "")
+    .replace(/^v/i, "")
+    .split("-")[0]
+    .split(".")
+    .map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b || "")
+    .replace(/^v/i, "")
+    .split("-")[0]
+    .split(".")
+    .map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function httpsGetJson(url, timeoutMs = 8000, redirects = 3) {
+  return new Promise((resolve) => {
+    const req = https.get(
+      url,
+      {
+        timeout: timeoutMs,
+        headers: {
+          "User-Agent": `CodeOxta/${APP_VERSION}`,
+          Accept: "application/vnd.github+json",
+        },
+      },
+      (res) => {
+        if (
+          res.statusCode >= 300 &&
+          res.statusCode < 400 &&
+          res.headers.location &&
+          redirects > 0
+        ) {
+          res.resume();
+          resolve(httpsGetJson(res.headers.location, timeoutMs, redirects - 1));
+          return;
+        }
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (data += c));
+        res.on("end", () => {
+          try {
+            resolve({
+              ok: res.statusCode >= 200 && res.statusCode < 300,
+              status: res.statusCode,
+              json: JSON.parse(data),
+            });
+          } catch {
+            resolve({ ok: false, status: res.statusCode, raw: data });
+          }
+        });
+      },
+    );
+    req.on("error", (err) => resolve({ ok: false, error: err.message }));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ ok: false, error: "timeout" });
+    });
+  });
+}
+
+async function checkForUpdates({ interactive = false } = {}) {
+  const res = await httpsGetJson(RELEASES_API_URL, 8000);
+  if (!res.ok || !res.json || !res.json.tag_name) {
+    if (interactive) {
+      dialog
+        .showMessageBox(mainWin || undefined, {
+          type: "warning",
+          title: "CodeOxta - Atualizacoes",
+          message: "Nao foi possivel verificar atualizacoes agora.",
+          detail: res.error || `HTTP ${res.status || "?"} ao consultar ${GITHUB_REPO}`,
+          buttons: ["Abrir Releases", "OK"],
+        })
+        .then(({ response }) => {
+          if (response === 0) shell.openExternal(RELEASES_PAGE_URL);
+        });
+    }
+    return;
+  }
+
+  const latestTag = String(res.json.tag_name);
+  const latestVer = latestTag.replace(/^v/i, "");
+  if (compareSemver(latestVer, APP_VERSION) <= 0) {
+    if (interactive) {
+      dialog.showMessageBox(mainWin || undefined, {
+        type: "info",
+        title: "CodeOxta - Atualizacoes",
+        message: "Voce ja esta na versao mais recente!",
+        detail: `Versao instalada: v${APP_VERSION}\nRepositorio: https://github.com/${GITHUB_REPO}`,
+        buttons: ["OK"],
+      });
+    }
+    return;
+  }
+
+  const assets = Array.isArray(res.json.assets) ? res.json.assets : [];
+  const setupAsset = assets.find(
+    (a) => typeof a.name === "string" && /^CodeOxta-Setup-.*\.exe$/i.test(a.name),
+  );
+  const releaseUrl = res.json.html_url || RELEASES_PAGE_URL;
+  const buttons = setupAsset
+    ? ["Baixar e Instalar", "Ver no GitHub", "Depois"]
+    : ["Ver no GitHub", "Depois"];
+
+  const { response } = await dialog.showMessageBox(mainWin || undefined, {
+    type: "info",
+    title: "CodeOxta - Nova Atualizacao Disponivel",
+    message: `CodeOxta v${latestVer} disponivel (atual: v${APP_VERSION})`,
+    detail: `Uma nova versao foi publicada em ${GITHUB_REPO}.`,
+    buttons,
+    defaultId: 0,
+  });
+
+  if (setupAsset && response === 0) {
+    await shell.openExternal(setupAsset.browser_download_url || releaseUrl);
+  } else if ((setupAsset && response === 1) || (!setupAsset && response === 0)) {
+    await shell.openExternal(releaseUrl);
+  }
+}
+
+function showAboutDialog() {
+  dialog
+    .showMessageBox(mainWin || undefined, {
+      type: "info",
+      title: "Sobre o CodeOxta",
+      message: `CodeOxta v${APP_VERSION}`,
+      detail: [
+        "IDE de programacao local com motor nativo OxtaInfer (Rust + Vulkan).",
+        `Repositorio: https://github.com/${GITHUB_REPO}`,
+        "Zero nuvem · Zero Python · Suporte GTX 970 (0 host spill).",
+      ].join("\n"),
+      buttons: ["Abrir GitHub", "OK"],
+      defaultId: 1,
+    })
+    .then(({ response }) => {
+      if (response === 0) shell.openExternal(`https://github.com/${GITHUB_REPO}`);
+    });
+}
+
+function buildAppMenu() {
+  const template = [
+    {
+      label: "CodeOxta",
+      submenu: [
+        {
+          label: "Verificar Atualizações...",
+          click: () => checkForUpdates({ interactive: true }),
+        },
+        {
+          label: "Sobre o CodeOxta",
+          click: showAboutDialog,
+        },
+        { type: "separator" },
+        {
+          label: "Recarregar",
+          accelerator: "CmdOrCtrl+R",
+          click: () => mainWin && mainWin.webContents.reload(),
+        },
+        {
+          label: "Abrir no Navegador",
+          click: () => shell.openExternal(`http://127.0.0.1:${SERVER_PORT}`),
+        },
+        { type: "separator" },
+        {
+          label: "Abrir Pasta de Modelos",
+          click: () => {
+            ensureLocalDirs();
+            shell.openPath(MODELS_DIR);
+          },
+        },
+        {
+          label: "Abrir Log do Daemon",
+          click: () => {
+            ensureLocalDirs();
+            if (!fs.existsSync(DAEMON_LOG)) fs.writeFileSync(DAEMON_LOG, "", "utf8");
+            shell.openPath(DAEMON_LOG);
+          },
+        },
+        { type: "separator" },
+        { label: "Sair", accelerator: "Alt+F4", role: "quit" },
+      ],
+    },
+    {
+      label: "OxtaInfer",
+      submenu: [
+        { label: "Diagnostico de Hardware (doctor)", click: runDoctorDialog },
+        { label: "Status do Motor (GPU / VRAM / Spill)", click: () => showStatusDialog() },
+        { type: "separator" },
+        { label: "Preparar / Baixar Qwen4-35B-A3B", click: () => prepareQwen4() },
+        { label: "Liberar VRAM (Descarregar Modelo)", click: () => unloadModel() },
+      ],
+    },
+    {
+      label: "Editar",
+      submenu: [
+        { label: "Desfazer", role: "undo" },
+        { label: "Refazer", role: "redo" },
+        { type: "separator" },
+        { label: "Recortar", role: "cut" },
+        { label: "Copiar", role: "copy" },
+        { label: "Colar", role: "paste" },
+        { label: "Selecionar Tudo", role: "selectAll" },
+      ],
+    },
+    {
+      label: "Visualizar",
+      submenu: [
+        { label: "Aumentar Zoom", role: "zoomIn" },
+        { label: "Reduzir Zoom", role: "zoomOut" },
+        { label: "Zoom Padrao", role: "resetZoom" },
+        { type: "separator" },
+        { label: "Tela Cheia", role: "togglefullscreen" },
+        { label: "Ferramentas de Desenvolvedor", role: "toggleDevTools" },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+const APP_ICON_PNG = path.join(__dirname, "assets", "mochi-icon.png");
+const APP_ICON_ICO = path.join(__dirname, "assets", "mochi-icon.ico");
+const APP_ICON = fs.existsSync(APP_ICON_PNG) ? APP_ICON_PNG : APP_ICON_ICO;
+
+function createSplashWindow() {
+  splashWin = new BrowserWindow({
+    width: 420,
+    height: 280,
+    frame: false,
+    resizable: false,
+    backgroundColor: "#0b0b0d",
+    icon: APP_ICON,
+    alwaysOnTop: false,
+    show: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  splashWin.loadFile(path.join(__dirname, "splash.html"));
+}
+
+function createMainWindow(targetUrl) {
+  mainWin = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 620,
+    title: "CodeOxta",
+    backgroundColor: "#0b0b0d",
+    icon: APP_ICON,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWin.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
+      return { action: "allow" };
+    }
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  mainWin.on("page-title-updated", (event) => {
+    event.preventDefault();
+    mainWin.setTitle("CodeOxta");
+  });
+
+  mainWin.once("ready-to-show", () => {
+    if (splashWin && !splashWin.isDestroyed()) {
+      splashWin.close();
+      splashWin = null;
+    }
+    if (!SMOKE_TEST) {
+      mainWin.show();
+    }
+  });
+
+  mainWin.on("closed", () => {
+    mainWin = null;
+  });
+
+  mainWin.loadURL(targetUrl);
+
+  if (SMOKE_TEST) {
+    mainWin.webContents.on("did-finish-load", async () => {
+      try {
+        // Wait for pairing redirect + SPA hydration
+        await sleep(3500);
+        const info = await mainWin.webContents.executeJavaScript(
+          `({ title: document.title, url: location.href, bodyLen: (document.body?.innerText || "").trim().length })`,
+        );
+        console.log(`CODE_OXTA_SMOKE_OK ${JSON.stringify(info)}`);
+        isQuitting = true;
+        cleanupChildren();
+        app.exit(0);
+      } catch (err) {
+        console.error(`CODE_OXTA_SMOKE_FAIL ${err.message}`);
+        isQuitting = true;
+        cleanupChildren();
+        app.exit(1);
+      }
+    });
+  }
+}
+
+function killChildSafe(proc) {
+  if (!proc || proc.killed || !proc.pid) return;
+  try {
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone Electron shell outside Effect runtime
+    if (process.platform === "win32") {
+      childProcess.spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+    } else {
+      proc.kill("SIGTERM");
+    }
+  } catch {}
+}
+
+function cleanupChildren() {
+  if (serverProc) {
+    killChildSafe(serverProc);
+    serverProc = null;
+  }
+  if (startedDaemon && daemonProc) {
+    killChildSafe(daemonProc);
+    daemonProc = null;
+  }
+}
+
+app.on("second-instance", () => {
+  if (mainWin) {
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.focus();
+  }
+});
+
+app.on("before-quit", () => {
+  isQuitting = true;
+  cleanupChildren();
+});
+
+app.on("window-all-closed", () => {
+  if (!isQuitting && splashWin) return;
+  app.quit();
+});
+
+app.whenReady().then(async () => {
+  buildAppMenu();
+  if (!SMOKE_TEST) createSplashWindow();
+
+  try {
+    updateSplash("Iniciando motor OxtaInfer (GPU local)...", 30);
+    await ensureDaemonStarted();
+
+    updateSplash("Iniciando servidor CodeOxta...", 65);
+    currentAppUrl = await startCodeOxtaServer();
+
+    updateSplash("Abrindo interface CodeOxta...", 95);
+    createMainWindow(currentAppUrl);
+    if (!SMOKE_TEST) {
+      setTimeout(() => {
+        checkForUpdates({ interactive: false }).catch(() => {});
+      }, 4500);
+    }
+  } catch (err) {
+    if (SMOKE_TEST) {
+      console.error(`CODE_OXTA_SMOKE_FAIL ${err.message}`);
+      cleanupChildren();
+      app.exit(1);
+      return;
+    }
+    if (splashWin && !splashWin.isDestroyed()) splashWin.close();
+    dialog.showErrorBox("Erro ao iniciar CodeOxta", err.message || String(err));
+    isQuitting = true;
+    cleanupChildren();
+    app.quit();
+  }
+});

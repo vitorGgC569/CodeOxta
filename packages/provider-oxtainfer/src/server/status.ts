@@ -1,0 +1,292 @@
+import * as NodeURL from "node:url";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
+import type { OxtaInferSettings } from "../settings.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { createModelCapabilities } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Path from "effect/Path";
+
+import {
+  OXTAINFER_DEFAULT_CATALOG,
+  OXTAINFER_DEFAULT_DAEMON_URL,
+  OXTAINFER_DRIVER_KIND,
+  OXTAINFER_SUPPORTED_RUNTIME_MODES,
+  OXTAINFER_THINKING_OPTION,
+} from "./constants.ts";
+import {
+  buildServerProvider,
+  type ProviderProbeResult,
+  providerModelsFromSettings,
+  type ServerProviderDraft,
+} from "@t3tools/provider-core/server/snapshotProbe";
+
+const OXTAINFER_MODEL_CAPABILITIES = createModelCapabilities({
+  optionDescriptors: [OXTAINFER_THINKING_OPTION],
+});
+
+const oxtaPresentation = {
+  displayName: "OxtaInfer",
+  showInteractionModeToggle: false,
+  supportedRuntimeModes: OXTAINFER_SUPPORTED_RUNTIME_MODES,
+};
+
+const daemonProbeTimeout = Duration.millis(1500);
+
+const listBundledOxtaBinaryCandidates = (input: {
+  readonly path: Path.Path;
+  readonly platform: NodeJS.Platform;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly workingDirectory: string;
+}): ReadonlyArray<string> => {
+  const here = NodeURL.fileURLToPath(new URL(".", import.meta.url));
+  const exeName = input.platform === "win32" ? "oxtainfer-cli.exe" : "oxtainfer-cli";
+  const candidates: Array<string> = [];
+  const appRoot = input.environment.OXTAINFER_APP_ROOT?.trim();
+  if (appRoot) {
+    candidates.push(input.path.resolve(appRoot, "bin", exeName));
+  }
+  candidates.push(
+    // Bundled server: apps/server/dist -> repo root is 3 levels up (../.. is apps/)
+    input.path.resolve(here, "../../..", "bin", exeName),
+    // Source dev mode: packages/provider-oxtainfer/src/server -> repo root is 4 levels up
+    input.path.resolve(here, "../../../..", "bin", exeName),
+    // Fallback relative to current working directory
+    input.path.resolve(input.workingDirectory, "bin", exeName),
+    // Alternative dist nesting (just in case)
+    input.path.resolve(here, "../..", "bin", exeName),
+  );
+  return candidates;
+};
+
+export const resolveOxtaBinaryPath = Effect.fn("resolveOxtaBinaryPath")(function* (
+  settings: Pick<OxtaInferSettings, "binaryPath">,
+) {
+  const configured = settings.binaryPath?.trim();
+  if (configured && configured.length > 0) {
+    return configured;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const environment = yield* HostProcess.Environment;
+  const workingDirectory = yield* HostProcess.WorkingDirectory;
+  const candidates = listBundledOxtaBinaryCandidates({
+    path,
+    platform,
+    environment,
+    workingDirectory,
+  });
+  for (const candidate of candidates) {
+    const exists = yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+    if (exists) {
+      return candidate;
+    }
+  }
+  return candidates[0]!;
+});
+
+export function normalizeDaemonUrl(url: string | undefined, envUrl?: string | undefined): string {
+  const configured = (url ?? "").trim();
+  const fromEnv = (envUrl ?? "").trim();
+  const base =
+    configured.length > 0 && configured !== OXTAINFER_DEFAULT_DAEMON_URL
+      ? configured
+      : fromEnv.length > 0
+        ? fromEnv
+        : configured.length > 0
+          ? configured
+          : OXTAINFER_DEFAULT_DAEMON_URL;
+  return base.replace(/\/+$/, "");
+}
+
+interface DaemonModelEntry {
+  readonly id: string;
+  readonly label?: string;
+  readonly is_default?: boolean;
+  readonly installed?: boolean;
+  readonly active?: boolean;
+  readonly phase?: string;
+}
+
+const buildModels = (
+  settings: OxtaInferSettings,
+  liveModels?: ReadonlyArray<DaemonModelEntry>,
+): ReadonlyArray<ServerProviderModel> => {
+  const baseEntries =
+    liveModels && liveModels.length > 0
+      ? liveModels.map((m) => {
+          const fallback = OXTAINFER_DEFAULT_CATALOG.find((c) => c.id === m.id);
+          const baseLabel = fallback?.label ?? m.label ?? m.id;
+          const suffix =
+            m.active && m.phase === "ready" ? " · Pronto" : m.installed ? "" : " · Auto-download";
+          return {
+            slug: m.id,
+            name: `${baseLabel}${suffix}`,
+            isCustom: false,
+            isDefault: m.is_default === true || m.id === "qwen4-35b-a3b",
+            capabilities: OXTAINFER_MODEL_CAPABILITIES,
+          };
+        })
+      : OXTAINFER_DEFAULT_CATALOG.map((m) => ({
+          slug: m.id,
+          name: m.label,
+          isCustom: false,
+          isDefault: m.isDefault,
+          capabilities: OXTAINFER_MODEL_CAPABILITIES,
+        }));
+
+  return providerModelsFromSettings(
+    baseEntries,
+    settings.customModels,
+    OXTAINFER_MODEL_CAPABILITIES,
+  );
+};
+
+const snapshot = (
+  settings: OxtaInferSettings,
+  checkedAt: string,
+  probe: ProviderProbeResult,
+  liveModels?: ReadonlyArray<DaemonModelEntry>,
+): ServerProviderDraft => ({
+  ...buildServerProvider({
+    driver: OXTAINFER_DRIVER_KIND,
+    presentation: oxtaPresentation,
+    enabled: settings.enabled,
+    checkedAt,
+    models: buildModels(settings, liveModels),
+    probe,
+  }),
+  supportsTextGeneration: false,
+});
+
+export const buildInitialOxtaInferProviderSnapshot = (
+  settings: OxtaInferSettings,
+): Effect.Effect<ServerProviderDraft> =>
+  Effect.map(DateTime.now, (now) =>
+    snapshot(settings, DateTime.formatIso(now), {
+      installed: true,
+      version: "universal-v3",
+      status: settings.enabled ? "ready" : "warning",
+      auth: { status: "authenticated", label: "Local GPU · OxtaInfer" },
+      ...(settings.enabled ? {} : { message: "OxtaInfer is disabled in CodeOxta settings." }),
+    }),
+  );
+
+const fetchDaemonJson = Effect.fn("fetchDaemonJson")(
+  function* <T>(url: string) {
+    const httpClient = yield* HttpClient.HttpClient;
+    const response = yield* httpClient.execute(HttpClientRequest.get(url));
+    if (response.status < 200 || response.status >= 300) {
+      return undefined;
+    }
+    return (yield* response.json) as T;
+  },
+  Effect.timeout(daemonProbeTimeout),
+  Effect.orElseSucceed(() => undefined),
+);
+
+interface DaemonStatus {
+  readonly phase?: string;
+  readonly active_model?: string | null;
+  readonly adapter_name?: string;
+  readonly vram_allocated_mib?: number;
+  readonly host_spill_bytes?: number;
+  readonly progress_pct?: number;
+  readonly mb_per_s?: number;
+  readonly gtx970_safe_mode?: boolean;
+  readonly message?: string;
+}
+
+function formatDaemonMessage(st: DaemonStatus | undefined): string | undefined {
+  if (!st) return undefined;
+  if (st.phase === "downloading") {
+    const pct = typeof st.progress_pct === "number" ? st.progress_pct.toFixed(1) : "0.0";
+    const speed = typeof st.mb_per_s === "number" ? st.mb_per_s.toFixed(1) : "0.0";
+    return `Baixando ${st.active_model ?? "modelo"}: ${pct}% (${speed} MB/s)`;
+  }
+  if (st.phase === "loading") {
+    return `Carregando ${st.active_model ?? "modelo"} na GPU (0 host spill)...`;
+  }
+  if (st.phase === "ready" && st.active_model) {
+    const vram = typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
+    const spill = st.host_spill_bytes ?? 0;
+    const gpu = st.adapter_name ? `${st.adapter_name} · ` : "";
+    const safe = st.gtx970_safe_mode ? " · Modo GTX 970" : "";
+    return `${gpu}${st.active_model} pronto (${vram} MiB VRAM, spill ${spill} B)${safe}`;
+  }
+  if (st.phase === "error" && st.message) {
+    return st.message;
+  }
+  if (st.gtx970_safe_mode) {
+    return "Pronto · Modo seguro GTX 970 ativo (GPU_MOE=0, zero host spill).";
+  }
+  return undefined;
+}
+
+export const checkOxtaInferProviderStatus = Effect.fn("checkOxtaInferProviderStatus")(function* (
+  settings: OxtaInferSettings,
+  envDaemonUrl?: string | undefined,
+): Effect.fn.Return<
+  ServerProviderDraft,
+  never,
+  FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
+> {
+  const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  if (!settings.enabled) {
+    return snapshot(settings, checkedAt, {
+      installed: false,
+      version: null,
+      status: "warning",
+      auth: { status: "unknown" },
+      message: "OxtaInfer is disabled in CodeOxta settings.",
+    });
+  }
+
+  const fileSystem = yield* FileSystem.FileSystem;
+  const binaryPath = yield* resolveOxtaBinaryPath(settings);
+  const exists = yield* fileSystem.exists(binaryPath).pipe(Effect.orElseSucceed(() => false));
+  const daemonUrl = normalizeDaemonUrl(settings.daemonUrl, envDaemonUrl);
+  const [modelsPayload, liveStatus] = yield* Effect.all(
+    [
+      fetchDaemonJson<{ models?: ReadonlyArray<DaemonModelEntry> }>(`${daemonUrl}/api/models`),
+      fetchDaemonJson<DaemonStatus>(`${daemonUrl}/api/status`),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const liveModels = Array.isArray(modelsPayload?.models) ? modelsPayload.models : undefined;
+
+  if (!exists && !liveModels) {
+    return snapshot(settings, checkedAt, {
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: `OxtaInfer binary not found at ${binaryPath}. Place oxtainfer-cli.exe in CodeOxta/bin/ or configure Binary Path.`,
+    });
+  }
+
+  const statusMessage = liveModels
+    ? formatDaemonMessage(liveStatus)
+    : "Pronto · daemon inicia automaticamente ao enviar mensagem.";
+  const authLabel = liveStatus?.adapter_name
+    ? `Local GPU · ${liveStatus.adapter_name}`
+    : "Local GPU · OxtaInfer";
+
+  return snapshot(
+    settings,
+    checkedAt,
+    {
+      installed: true,
+      version: "universal-v3",
+      status: "ready",
+      auth: { status: "authenticated", label: authLabel },
+      ...(statusMessage ? { message: statusMessage } : {}),
+    },
+    liveModels,
+  );
+});

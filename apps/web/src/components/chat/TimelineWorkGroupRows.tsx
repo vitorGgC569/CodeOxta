@@ -49,6 +49,7 @@ import {
   type TimelineWorkEntry,
   type TimelineRow,
 } from "./timelineRowContext";
+import { MochiMascot } from "../MochiMascot";
 import { ProviderStartingIcon } from "./ProviderStartingIcon";
 import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
 import {
@@ -69,6 +70,7 @@ import {
   thoughtPreviewMarkdown,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { StreamTokenRateBadge } from "./StreamTokenRateBadge";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
@@ -421,10 +423,14 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     <div className="border-b border-border/60 pb-2 pt-1 select-none">
       <div
         className={cn(
-          "flex min-w-0 gap-2 text-sm leading-relaxed text-muted-foreground tabular-nums",
-          agents ? "min-h-6 items-center" : "h-6 items-baseline px-1",
+          "flex min-w-0 items-center gap-2 text-sm leading-relaxed text-muted-foreground tabular-nums",
+          agents ? "min-h-6" : "h-6 px-1",
         )}
       >
+        <MochiMascot
+          state={compacting ? "thinking" : "inferring"}
+          className="h-6 w-auto shrink-0"
+        />
         {agents ? (
           <WorkDisclosure
             label={label}
@@ -560,6 +566,7 @@ function LiveActivityRow({
   iconName,
   iconNode,
   toolIcon,
+  trailing,
   failed = false,
   active = false,
   shimmer = false,
@@ -571,6 +578,7 @@ function LiveActivityRow({
   /** Replaces the named icon. */
   iconNode?: ReactNode;
   toolIcon?: ToolActivityIcon | undefined;
+  trailing?: ReactNode;
   failed?: boolean;
   active?: boolean;
   shimmer?: boolean;
@@ -588,6 +596,7 @@ function LiveActivityRow({
         iconName={iconName}
         iconNode={iconNode}
         toolIcon={toolIcon}
+        trailing={trailing}
         failed={failed}
         announceFailure={failed}
         active={animated && !shimmer}
@@ -614,6 +623,7 @@ function LiveActivityContent({
   iconName,
   iconNode,
   toolIcon,
+  trailing,
   failed = false,
   announceFailure = false,
   active = false,
@@ -624,6 +634,7 @@ function LiveActivityContent({
   iconName: WorkEntryIconName | undefined;
   iconNode?: ReactNode;
   toolIcon?: ToolActivityIcon | undefined;
+  trailing?: ReactNode;
   failed?: boolean;
   announceFailure?: boolean;
   active?: boolean;
@@ -680,7 +691,9 @@ function LiveActivityContent({
       trailing={
         showTrailingFailureMark ? (
           <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
-        ) : null
+        ) : (
+          trailing
+        )
       }
     />
   );
@@ -718,6 +731,14 @@ export function LiveWorkEntryTimelineRow({
     !thoughtIsStatus && row.entry.itemType === "reasoning"
       ? sliceThoughtPreviewSource(row.entry.detail ?? label)
       : null;
+  const reasoningTrackKey =
+    row.entry.itemType === "reasoning"
+      ? `reasoning:${row.entry.id}`
+      : row.thought
+        ? `reasoning:${row.thought.id}`
+        : null;
+  const reasoningStreamText =
+    row.entry.itemType === "reasoning" ? (row.entry.detail ?? "") : (row.thought?.detail ?? "");
 
   return (
     <button
@@ -789,6 +810,15 @@ export function LiveWorkEntryTimelineRow({
         dir={thoughtPreview === null ? undefined : thoughtPreviewDirection(thoughtPreview)}
         iconName={workEntryIconName(row.entry)}
         toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon ?? serverIcon}
+        trailing={
+          row.active && reasoningTrackKey !== null ? (
+            <StreamTokenRateBadge
+              trackKey={reasoningTrackKey}
+              text={reasoningStreamText}
+              active={row.active}
+            />
+          ) : null
+        }
         failed={failed}
         active={row.active}
       />

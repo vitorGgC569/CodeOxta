@@ -1,0 +1,115 @@
+param(
+    [switch]$SkipPortableRefresh
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$PortableScript = Join-Path $RepoRoot "scripts\package-friend-portable.ps1"
+$PortableDir = Join-Path $RepoRoot "dist-friend\CodeOxta-Portable"
+$DesktopDir = Join-Path $RepoRoot "desktop-oxta"
+$AppVersion = (Get-Content (Join-Path $DesktopDir "package.json") -Raw | ConvertFrom-Json).version
+$StageDir = Join-Path $DesktopDir "stage"
+$OutDir = Join-Path $RepoRoot "dist-installer"
+$IconPath = Join-Path $RepoRoot "desktop-oxta\assets\mochi-icon.ico"
+$BuilderBin = Join-Path $RepoRoot "apps\desktop\node_modules\.bin\electron-builder.cmd"
+
+if (-not $SkipPortableRefresh) {
+    Write-Host "[1/3] Refreshing CodeOxta-Portable payload..." -ForegroundColor Cyan
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $PortableScript -SkipZip
+    if ($LASTEXITCODE -ne 0) { throw "package-friend-portable.ps1 failed ($LASTEXITCODE)" }
+}
+
+if (-not (Test-Path (Join-Path $PortableDir "bin\oxtainfer-cli.exe"))) {
+    throw "Missing payload at $PortableDir"
+}
+if (-not (Test-Path $BuilderBin)) {
+    throw "Missing electron-builder at $BuilderBin"
+}
+
+Write-Host "[2/3] Staging desktop-oxta Electron shell..." -ForegroundColor Cyan
+if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
+if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
+New-Item -ItemType Directory -Force -Path $StageDir, $OutDir | Out-Null
+
+Copy-Item -Force (Join-Path $DesktopDir "package.json") $StageDir
+Copy-Item -Force (Join-Path $DesktopDir "main.cjs") $StageDir
+Copy-Item -Force (Join-Path $DesktopDir "splash.html") $StageDir
+Copy-Item -Force (Join-Path $DesktopDir "afterPack.cjs") $StageDir
+if (Test-Path (Join-Path $DesktopDir "assets")) {
+    Copy-Item -Recurse -Force (Join-Path $DesktopDir "assets") (Join-Path $StageDir "assets")
+}
+
+$BuilderConfig = @{
+    appId = "com.oxta.codeoxta"
+    productName = "CodeOxta"
+    electronVersion = "44.13.3"
+    afterPack = (Join-Path $StageDir "afterPack.cjs")
+    directories = @{
+        output = $OutDir
+    }
+    files = @("package.json", "main.cjs", "splash.html", "assets/**/*")
+    extraResources = @(
+        @{
+            from = $PortableDir
+            to = "payload"
+            filter = @("**/*")
+        }
+    )
+    win = @{
+        target = @(
+            @{
+                target = "nsis"
+                arch = @("x64")
+            }
+        )
+        icon = $IconPath
+        artifactName = "CodeOxta-Setup-`${version}-`${arch}.`${ext}"
+        executableName = "CodeOxta"
+        signAndEditExecutable = $true
+    }
+    nsis = @{
+        oneClick = $false
+        allowToChangeInstallationDirectory = $true
+        perMachine = $false
+        createDesktopShortcut = $true
+        createStartMenuShortcut = $true
+        shortcutName = "CodeOxta"
+        uninstallDisplayName = "CodeOxta (OxtaInfer Local)"
+        runAfterFinish = $true
+        installerLanguages = @("pt_BR", "en_US")
+        language = "1046"
+    }
+    publish = @(
+        @{
+            provider = "github"
+            owner = "vitorGgC569"
+            repo = "CodeOxta"
+        }
+    )
+}
+
+$ConfigPath = Join-Path $StageDir "electron-builder.json"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($ConfigPath, ($BuilderConfig | ConvertTo-Json -Depth 10), $Utf8NoBom)
+
+Write-Host "[3/3] Building CodeOxta.exe and CodeOxta-Setup-$AppVersion-x64.exe (NSIS)..." -ForegroundColor Cyan
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+Push-Location $StageDir
+try {
+    & $BuilderBin --win nsis --x64 --config $ConfigPath --publish never
+    if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE" }
+} finally {
+    Pop-Location
+}
+
+$SetupExe = Join-Path $OutDir "CodeOxta-Setup-$AppVersion-x64.exe"
+$UnpackedExe = Join-Path $OutDir "win-unpacked\CodeOxta.exe"
+
+if (-not (Test-Path $SetupExe)) { throw "Expected installer not found at $SetupExe" }
+if (-not (Test-Path $UnpackedExe)) { throw "Expected executable not found at $UnpackedExe" }
+
+foreach ($f in @($SetupExe, $UnpackedExe)) {
+    $szMB = [math]::Round((Get-Item $f).Length / 1MB, 2)
+    $hash = (Get-FileHash $f -Algorithm SHA256).Hash
+    Write-Host "[OK] $f ($szMB MB, SHA256=$hash)" -ForegroundColor Green
+}

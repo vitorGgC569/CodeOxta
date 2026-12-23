@@ -1,4 +1,5 @@
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+import { StreamTokenRateBadge } from "./StreamTokenRateBadge";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
@@ -821,6 +822,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 )
               )}
             </span>
+            {isReasoning && workEntry.toolLifecycleStatus === "inProgress" ? (
+              <StreamTokenRateBadge
+                trackKey={`reasoning:${workEntry.id}`}
+                text={workEntry.detail ?? ""}
+                active
+              />
+            ) : null}
             {answerPreview ? (
               <span
                 dir="auto"

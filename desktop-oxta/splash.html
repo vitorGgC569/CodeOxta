@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>CodeOxta</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0b0d;
+        color: #f4f4f5;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        overflow: hidden;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        text-align: center;
+        padding: 32px;
+      }
+      .mochi-splash {
+        width: 84px;
+        height: 100px;
+        object-fit: contain;
+        filter: drop-shadow(0 6px 18px rgba(59, 130, 246, 0.35));
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0;
+        font-size: 13px;
+        color: #a1a1aa;
+        min-height: 18px;
+      }
+      .bar {
+        width: 220px;
+        height: 3px;
+        border-radius: 99px;
+        background: #232329;
+        overflow: hidden;
+        position: relative;
+      }
+      .bar-inner {
+        width: 45%;
+        height: 100%;
+        border-radius: 99px;
+        background: #3b82f6;
+        transition: width 250ms ease;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <img
+        class="mochi-splash"
+        src="assets/mochi_inferindo.gif"
+        alt="Mochi"
+        width="84"
+        height="100"
+      />
+      <h1>CodeOxta</h1>
+      <p id="status">Iniciando motor OxtaInfer e servidor local...</p>
+      <div class="bar"><div class="bar-inner" id="progress"></div></div>
+    </div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const msg = params.get("msg");
+      if (msg) document.getElementById("status").textContent = msg;
+      window.__setOxtaStatus = (text, pct) => {
+        if (text) document.getElementById("status").textContent = text;
+        if (typeof pct === "number") {
+          document.getElementById("progress").style.width = `${Math.max(10, Math.min(100, pct))}%`;
+        }
+      };
+    </script>
+  </body>
+</html>

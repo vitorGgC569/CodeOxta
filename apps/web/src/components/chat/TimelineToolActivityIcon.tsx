@@ -4,12 +4,10 @@ import type { ToolActivityIcon } from "@t3tools/contracts/providerRuntime";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
 import { getProjectFaviconCacheKey } from "@t3tools/shared/projectFavicon";
 import { use, useState } from "react";
-import { T3Wordmark } from "../T3Wordmark";
+import { MochiMascot } from "../MochiMascot";
 import {
   BotIcon,
-  BrainIcon,
   CheckIcon,
-  CircleAlertIcon,
   EyeIcon,
   GlobeIcon,
   ListTodoIcon,
@@ -215,7 +213,7 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
     case "bot":
       return <BotIcon className={className} aria-hidden />;
     case "brain":
-      return <BrainIcon className={className} aria-hidden />;
+      return <MochiMascot state="thinking" className={cn("h-5 w-auto shrink-0", className)} />;
     case "browser":
     case "computer":
       return <BrowserAppIcon className={className} />;
@@ -224,13 +222,13 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
     case "device":
       return <SmartphoneIcon className={className} aria-hidden />;
     case "t3-code":
-      return <T3Wordmark className={className} aria-hidden />;
+      return <MochiMascot state="icon" className={cn("size-4 shrink-0", className)} />;
     case "check":
       return <CheckIcon className={className} aria-hidden />;
     case "list-todo":
       return <ListTodoIcon className={className} aria-hidden />;
     case "circle-alert":
-      return <CircleAlertIcon className={className} aria-hidden />;
+      return <MochiMascot state="error" className={cn("h-5 w-auto shrink-0", className)} />;
     case "eye":
       return <EyeIcon className={className} aria-hidden />;
     case "globe":
