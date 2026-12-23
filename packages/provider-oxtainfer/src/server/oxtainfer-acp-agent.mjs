@@ -659,6 +659,28 @@ function dropOldestTurnPreservingToolPairs(rest) {
   return true;
 }
 
+function resolveBudgetStatus(budget, reserveOutput) {
+  if (!budget || budget.exact !== true || typeof budget.remaining_tokens !== "number") {
+    return "unknown";
+  }
+  if (budget.status === "zero_remaining" || budget.remaining_tokens <= 0) {
+    return "zero_remaining";
+  }
+  if (budget.status === "insufficient_reserve" || budget.remaining_tokens < reserveOutput) {
+    return "insufficient_reserve";
+  }
+  return "ok";
+}
+
+function chooseAdaptiveMaxTokens(remaining, maxOutputCap, status) {
+  if (status === "zero_remaining") return 0;
+  if (typeof remaining !== "number" || remaining <= 0) return 0;
+  if (status === "insufficient_reserve") {
+    return Math.min(maxOutputCap, remaining);
+  }
+  return Math.max(1, Math.min(maxOutputCap, remaining, Math.max(512, Math.floor(remaining * 0.9))));
+}
+
 async function compactMessagesToBudget(messages, tools, session, signal) {
   const status = await fetchStatus(signal);
   const daemonMaxCtx =
@@ -672,33 +694,43 @@ async function compactMessagesToBudget(messages, tools, session, signal) {
   const measure = async (candidate) => {
     const real = await fetchContextBudget(candidate, tools, session, reserveOutput, signal);
     if (real && typeof real.prompt_tokens === "number" && typeof real.max_ctx === "number") {
-      return real;
+      if (real.exact === true && typeof real.remaining_tokens === "number") {
+        const bStatus = resolveBudgetStatus(real, reserveOutput);
+        return { ...real, status: bStatus };
+      }
+      const estRem =
+        typeof real.estimated_remaining_tokens === "number"
+          ? real.estimated_remaining_tokens
+          : typeof real.remaining_tokens === "number"
+            ? real.remaining_tokens
+            : Math.max(0, real.max_ctx - real.prompt_tokens - 16);
+      return {
+        ...real,
+        exact: false,
+        status: "unknown",
+        remaining_tokens: estRem,
+        fits: estRem >= reserveOutput,
+      };
     }
     const est = estimateTokensFallback(candidate, tools);
-    const remaining = Math.max(0, daemonMaxCtx - est - 16);
+    const estRem = Math.max(0, daemonMaxCtx - est - 16);
     return {
       exact: false,
+      status: "unknown",
       max_ctx: daemonMaxCtx,
       prompt_tokens: est,
-      remaining_tokens: remaining,
-      fits: est + reserveOutput <= Math.max(0, daemonMaxCtx - 16),
-      recommended_max_tokens: Math.max(1, Math.min(remaining, maxOutputCap)),
+      remaining_tokens: estRem,
+      fits: estRem >= reserveOutput,
+      recommended_max_tokens: estRem > 0 ? Math.max(1, Math.min(estRem, maxOutputCap)) : 0,
     };
   };
 
   let cur = messages.slice();
   let budget = await measure(cur);
-  if (budget.fits || cur.length <= 2) {
-    const maxTokens = Math.max(
-      1,
-      Math.min(maxOutputCap, Math.max(512, Math.floor(budget.remaining_tokens * 0.9))),
-      // Never exceed actual remaining room.
-    );
-    return {
-      messages: cur,
-      maxTokens: Math.max(1, Math.min(maxTokens, budget.remaining_tokens || maxTokens)),
-      budget,
-    };
+  let bStatus = budget.status;
+  if (bStatus === "ok" || (bStatus === "unknown" && budget.remaining_tokens >= reserveOutput)) {
+    const maxTokens = chooseAdaptiveMaxTokens(budget.remaining_tokens, maxOutputCap, bStatus);
+    return { messages: cur, maxTokens, budget };
   }
 
   const sys = cur[0]?.role === "system" ? cur[0] : null;
@@ -716,21 +748,35 @@ async function compactMessagesToBudget(messages, tools, session, signal) {
 
   cur = sys ? [sys, ...rest] : rest;
   budget = await measure(cur);
+  bStatus = budget.status;
 
   // Drop oldest complete turns (preserving tool_call/tool_response pairs) only if still over real token budget.
   let guard = 0;
-  while (!budget.fits && rest.length > 1 && guard < 64) {
+  while (
+    (bStatus === "zero_remaining" ||
+      bStatus === "insufficient_reserve" ||
+      (bStatus === "unknown" && budget.remaining_tokens < reserveOutput)) &&
+    rest.length > 1 &&
+    guard < 64
+  ) {
     guard += 1;
     if (!dropOldestTurnPreservingToolPairs(rest)) break;
     cur = sys ? [sys, ...rest] : rest;
     budget = await measure(cur);
+    bStatus = budget.status;
   }
 
-  const safeRemaining = Math.max(1, budget.remaining_tokens || reserveOutput);
-  const maxTokens = Math.max(
-    1,
-    Math.min(maxOutputCap, safeRemaining, Math.max(512, Math.floor(safeRemaining * 0.9))),
-  );
+  if (bStatus === "zero_remaining" || budget.remaining_tokens <= 0) {
+    throw new Error(
+      `CONTEXT_OVERFLOW: Mensagem excede a janela ativa (${budget.prompt_tokens} tokens para limite ${budget.max_ctx}; saldo restante = 0). Reduza a mensagem ou o histórico.`,
+    );
+  }
+  const maxTokens = chooseAdaptiveMaxTokens(budget.remaining_tokens, maxOutputCap, bStatus);
+  if (maxTokens <= 0) {
+    throw new Error(
+      `CONTEXT_OVERFLOW: Sem orçamento disponível para resposta (saldo restante = ${budget.remaining_tokens}).`,
+    );
+  }
   return { messages: cur, maxTokens, budget };
 }
 
