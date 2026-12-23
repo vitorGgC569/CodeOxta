@@ -332,6 +332,7 @@ catalogs:
       version: 11.0.5
 
 overrides:
+  react-dom: 19.3.0
   react-native-image-viewing: 0.2.2
   '@react-native/normalize-colors': 0.88.1
   '@exodus/bytes': 1.15.1
@@ -865,7 +866,7 @@ importers:
         specifier: 'catalog:'
         version: 19.3.0
       react-dom:
-        specifier: 'catalog:'
+        specifier: 19.3.0
         version: 19.3.0(react@19.3.0)
       react-native:
         specifier: 0.88.1
@@ -1537,7 +1538,7 @@ importers:
         specifier: 'catalog:'
         version: 19.3.0
       react-dom:
-        specifier: 'catalog:'
+        specifier: 19.3.0
         version: 19.3.0(react@19.3.0)
       saxes:
         specifier: 6.0.0

@@ -1,7 +1,8 @@
 param(
     [switch]$SkipPortableRefresh,
     [string]$OutputRoot,
-    [string]$PortableBuild
+    [string]$PortableBuild,
+    [string]$DependencyRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,7 +14,8 @@ $AppVersion = (Get-Content (Join-Path $DesktopDir "package.json") -Raw | Convert
 $StageDir = Join-Path $DesktopDir "stage"
 $OutDir = Join-Path $RepoRoot "dist-installer"
 $IconPath = Join-Path $RepoRoot "desktop-oxta\assets\mochi-icon.ico"
-$BuilderBin = Join-Path $RepoRoot "apps\desktop\node_modules\.bin\electron-builder.cmd"
+if (!$DependencyRoot) { $DependencyRoot = $RepoRoot }
+$BuilderBin = Join-Path $DependencyRoot "apps\desktop\node_modules\.bin\electron-builder.cmd"
 
 if ($PortableBuild) {
     if (-not $SkipPortableRefresh) { throw "Use -SkipPortableRefresh with -PortableBuild" }
@@ -55,6 +57,7 @@ New-Item -ItemType Directory -Force -Path $StageDir, $OutDir | Out-Null
 
 Copy-Item -Force (Join-Path $DesktopDir "package.json") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "main.cjs") $StageDir
+Copy-Item -Force (Join-Path $DesktopDir "engine-updates.cjs") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "splash.html") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "afterPack.cjs") $StageDir
 if (Test-Path (Join-Path $DesktopDir "assets")) {
@@ -69,7 +72,7 @@ $BuilderConfig = @{
     directories = @{
         output = $OutDir
     }
-    files = @("package.json", "main.cjs", "splash.html", "assets/**/*")
+    files = @("package.json", "main.cjs", "engine-updates.cjs", "splash.html", "assets/**/*")
     extraResources = @(
         @{
             from = $PortableDir

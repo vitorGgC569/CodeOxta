@@ -12,7 +12,7 @@ const key = crypto.createPublicKey({
   },
 });
 
-function verifyEngine(binDir) {
+function verifyEngine(binDir, { manifestOnly = false } = {}) {
   const raw = fs.readFileSync(path.join(binDir, "oxtainfer.json"));
   const signature = Buffer.from(
     fs.readFileSync(path.join(binDir, "oxtainfer.sig"), "ascii").trim(),
@@ -31,6 +31,7 @@ function verifyEngine(binDir) {
   ) {
     throw new Error("Versão do OxtaInfer incompatível.");
   }
+  if (manifestOnly) return manifest;
   const data = fs.readFileSync(path.join(binDir, manifest.file));
   if (
     data.length !== manifest.bytes ||

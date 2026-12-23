@@ -1,11 +1,13 @@
 param(
     [switch]$SkipZip,
     [string]$OutputRoot,
-    [string]$ServerBuild
+    [string]$ServerBuild,
+    [string]$DependencyRoot
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+if (!$DependencyRoot) { $DependencyRoot = $RepoRoot }
 $OutRoot = Join-Path $RepoRoot "dist-friend"
 if ($OutputRoot) {
     if (Test-Path -LiteralPath $OutputRoot) { throw "Use a new output directory." }
@@ -62,8 +64,8 @@ New-Item -ItemType Directory -Force -Path $StageNodeModules | Out-Null
 function Copy-PnpmPackage {
     param([string]$PkgName)
     $candidates = @(
-        (Join-Path $RepoRoot "apps\server\node_modules\$PkgName"),
-        (Join-Path $RepoRoot "node_modules\$PkgName")
+        (Join-Path $DependencyRoot "apps\server\node_modules\$PkgName"),
+        (Join-Path $DependencyRoot "node_modules\$PkgName")
     )
     $src = $null
     foreach ($c in $candidates) {
@@ -79,7 +81,7 @@ function Copy-PnpmPackage {
     if (-not $src) {
         # Fallback: scan node_modules/.pnpm
         $escaped = ($PkgName -replace '/', '+')
-        $match = Get-ChildItem -Directory (Join-Path $RepoRoot "node_modules\.pnpm") -Filter "$escaped@*" | Select-Object -First 1
+        $match = Get-ChildItem -Directory (Join-Path $DependencyRoot "node_modules\.pnpm") -Filter "$escaped@*" | Select-Object -First 1
         if ($match) {
             $src = Join-Path $match.FullName "node_modules\$PkgName"
         }

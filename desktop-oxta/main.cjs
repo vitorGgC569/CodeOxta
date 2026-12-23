@@ -54,7 +54,7 @@ const PAYLOAD_ROOT = app.isPackaged
   : path.resolve(__dirname, "..", "dist-friend", "CodeOxta-Portable");
 
 const NODE_EXE = path.join(PAYLOAD_ROOT, "runtime", "node.exe");
-const OXTA_BIN = path.join(PAYLOAD_ROOT, "bin", "oxtainfer-cli.exe");
+let OXTA_BIN = path.join(PAYLOAD_ROOT, "bin", "oxtainfer-cli.exe");
 const SERVER_ENTRY = path.join(PAYLOAD_ROOT, "apps", "server", "dist", "bin.mjs");
 const LOCAL_OXTA_DIR = path.join(
   process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
@@ -62,6 +62,7 @@ const LOCAL_OXTA_DIR = path.join(
 );
 const MODELS_DIR = path.join(LOCAL_OXTA_DIR, "models");
 const DAEMON_LOG = path.join(LOCAL_OXTA_DIR, "daemon.log");
+let engineUpdates;
 
 let splashWin = null;
 let mainWin = null;
@@ -206,12 +207,17 @@ async function ensureDaemonStarted() {
     } catch {}
   }
   startedDaemon = true;
-  daemonProc.on("exit", () => {
-    daemonProc = null;
+  const child = daemonProc;
+  child.on("exit", () => {
+    if (daemonProc === child) daemonProc = null;
+  });
+  child.on("error", () => {
+    if (daemonProc === child) daemonProc = null;
   });
 
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline && !isQuitting) {
+    if (!daemonProc) throw new Error("Motor encerrado durante a inicialização.");
     const check = await httpGetJson(`${DAEMON_URL}/api/status`, 1000);
     if (check.ok) return checkDaemon(check.json, manifest);
     await sleep(300);
@@ -255,6 +261,7 @@ async function startCodeOxtaServer() {
     env: {
       ...process.env,
       OXTAINFER_APP_ROOT: PAYLOAD_ROOT,
+      CODEOXTA_ENGINE_DIR: path.dirname(OXTA_BIN),
       OXTAINFER_DAEMON_URL: DAEMON_URL,
     },
   });
@@ -521,6 +528,44 @@ async function checkForUpdates({ interactive = false } = {}) {
   }
 }
 
+async function engineMenu() {
+  try {
+    const { channel, paused, previous, pending } = engineUpdates.settings();
+    const buttons = [
+      paused ? "Retomar atualizações" : "Verificar agora",
+      channel === "stable" ? "Usar experimental" : "Usar estável",
+      "Fechar",
+    ];
+    if (previous) buttons.push("Voltar à versão anterior");
+    const { response } = await dialog.showMessageBox(mainWin, {
+      title: "OxtaInfer",
+      message: "Motor local · " + (channel === "stable" ? "Estável" : "Experimental"),
+      detail: pending
+        ? "Atualização pronta para a próxima abertura."
+        : paused
+          ? "Atualizações pausadas."
+          : "Atualizações entram na próxima abertura. Se a instalação já inclui uma prévia, o canal estável aguarda uma versão aprovada igual ou superior.",
+      buttons,
+      cancelId: 2,
+      defaultId: 2,
+    });
+    if (response === 2) return;
+    if (response === 3) engineUpdates.rollback();
+    else if (response === 1)
+      engineUpdates.configure(channel === "stable" ? "experimental" : "stable");
+    else if (paused) engineUpdates.configure(channel);
+    if (response !== 3) await engineUpdates.check();
+    await dialog.showMessageBox(mainWin, {
+      message:
+        engineUpdates.settings().pending || response !== 0
+          ? "Configuração salva. Feche e abra o CodeOxta para aplicar."
+          : "Nenhuma atualização pendente.",
+    });
+  } catch (err) {
+    dialog.showErrorBox("OxtaInfer", err.message);
+  }
+}
+
 function showAboutDialog() {
   dialog
     .showMessageBox(mainWin || undefined, {
@@ -549,6 +594,7 @@ function buildAppMenu() {
           label: "Verificar Atualizações...",
           click: () => checkForUpdates({ interactive: true }),
         },
+        { label: "Motor local e atualizações...", click: () => engineMenu() },
         {
           label: "Sobre o CodeOxta",
           click: showAboutDialog,
@@ -759,7 +805,32 @@ app.whenReady().then(async () => {
 
   try {
     updateSplash("Iniciando motor OxtaInfer (GPU local)...", 30);
-    await ensureDaemonStarted();
+    if (!SMOKE_TEST) {
+      const { verifyEngine } = require(
+        path.join(
+          PAYLOAD_ROOT,
+          "packages",
+          "provider-oxtainfer",
+          "src",
+          "server",
+          "verify-engine.cjs",
+        ),
+      );
+      engineUpdates = require("./engine-updates.cjs").updater(
+        path.join(app.getPath("userData"), "engines"),
+        path.dirname(OXTA_BIN),
+        verifyEngine,
+      );
+      OXTA_BIN = path.join(engineUpdates.boot(), "oxtainfer-cli.exe");
+      try {
+        await ensureDaemonStarted();
+      } catch (err) {
+        if (!engineUpdates.failed()) throw err;
+        cleanupChildren();
+        OXTA_BIN = path.join(engineUpdates.boot(), "oxtainfer-cli.exe");
+        await ensureDaemonStarted();
+      }
+    }
 
     updateSplash("Iniciando servidor CodeOxta...", 65);
     currentAppUrl = await startCodeOxtaServer();
@@ -767,7 +838,17 @@ app.whenReady().then(async () => {
     updateSplash("Abrindo interface CodeOxta...", 95);
     createMainWindow(currentAppUrl);
     if (!SMOKE_TEST) {
+      engineUpdates.confirm();
       setTimeout(() => {
+        engineUpdates
+          .check()
+          .then((ready) => {
+            if (ready && !isQuitting)
+              dialog.showMessageBox(mainWin, {
+                message: "OxtaInfer atualizado. A nova versão será ativada na próxima abertura.",
+              });
+          })
+          .catch(() => {});
         checkForUpdates({ interactive: false }).catch(() => {});
       }, 4500);
     }

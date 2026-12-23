@@ -46,6 +46,8 @@ const listBundledOxtaBinaryCandidates = (input: {
   const here = NodeURL.fileURLToPath(new URL(".", import.meta.url));
   const exeName = input.platform === "win32" ? "oxtainfer-cli.exe" : "oxtainfer-cli";
   const candidates: Array<string> = [];
+  const runtime = input.environment.CODEOXTA_ENGINE_DIR?.trim();
+  if (runtime) candidates.push(input.path.resolve(runtime, exeName));
   const appRoot = input.environment.OXTAINFER_APP_ROOT?.trim();
   if (appRoot) {
     candidates.push(input.path.resolve(appRoot, "bin", exeName));
