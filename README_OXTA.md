@@ -77,13 +77,13 @@ O app desktop verifica automaticamente novas releases em [`github.com/vitorGgC56
 
 ### Atualizações no Windows
 
-Na edição desktop 1.2.2 ou mais recente, abra **CodeOxta → Motor local e atualizações**. A edição estável acompanha releases aprovadas. A edição experimental acompanha as prévias e inclui um motor ainda em validação. A escolha do canal fica salva neste usuário. Em uma instalação que já inclui uma prévia, escolher o canal estável aguarda uma aprovação igual ou mais recente. Para trocar imediatamente, instale a edição estável completa.
+Na edição desktop, abra **CodeOxta → Motor local e atualizações**. O canal estável recebe automaticamente as novas versões validadas do motor. Quem instalou a prévia 1.2.2 deve selecionar **Estável** uma vez e reabrir o programa depois do download. A escolha fica salva para este usuário.
 
 O aplicativo consulta as releases deste repositório e verifica a assinatura do canal, a versão, o tamanho e o SHA-256. O novo motor entra na próxima abertura, sem interromper uma conversa. Se a primeira inicialização falhar, o aplicativo volta à versão anterior e pausa as atualizações. A mesma opção de reversão fica disponível no menu após atualizar. Use **Retomar atualizações** para sair da pausa.
 
 O instalador completo e o ZIP portátil acompanham cada release. A versão portátil e versões anteriores a 1.2.2 exigem atualização manual do aplicativo. Os modelos locais permanecem separados. A atualização automática cobre o motor na edição desktop. Para atualizar a interface, use **Verificar Atualizações** e execute o instalador.
 
-A branch `experimental` recebe prévias do motor. A `main` distribui somente versões aprovadas. O pacote e sua assinatura são públicos. Para testar o fluxo de atualização, execute `node scripts/test-updates.cjs`. Para incluir a troca real de versão, informe o caminho de uma pasta com os três arquivos de uma prévia assinada mais recente como primeiro argumento.
+A branch `main` recebe diretamente o motor compilado, o manifesto e a assinatura. O instalador e o ZIP portátil ficam em [Releases](https://github.com/vitorGgC569/CodeOxta/releases/latest). A prévia antiga permanece disponível para consulta. Para testar o mecanismo de atualização, execute `node scripts/test-updates.cjs`.
 
 CodeOxta é público e utiliza o OxtaInfer como dependência binária. Este repositório não requer acesso privado ou submódulos. O pacote contém o executável, o manifesto de versão e sua assinatura em `bin/`. A assinatura verifica o manifesto e o SHA-256 identifica o executável. Mantenha os três arquivos juntos.
 
