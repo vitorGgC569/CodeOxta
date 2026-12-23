@@ -20,13 +20,13 @@ export const OXTAINFER_DEFAULT_CATALOG: ReadonlyArray<OxtaCatalogEntry> = [
   {
     id: "qwen4-35b-a3b",
     label: "Qwen4-35B-A3B (Padrão · OxtaInfer)",
-    description: "MoE 35B ativo 3B · UD-IQ3_XXS · 0 host spill",
+    description: "MoE 35B ativo 3B · UD-IQ3_XXS",
     isDefault: true,
   },
   {
     id: "qwen3-4b",
-    label: "Qwen3-4B (Ultra-Rápido 100% VRAM)",
-    description: "Denso 4B Q4_K_M · cabe inteiro na GTX 970 (2,33 GiB)",
+    label: "Qwen3-4B (Compacto)",
+    description: "Denso 4B Q4_K_M · arquivo local (2,33 GiB)",
     isDefault: false,
   },
   {

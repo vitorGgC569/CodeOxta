@@ -11,41 +11,9 @@ e coloque AMBOS na mesma pasta deste kit (de preferencia em SSD NVMe):
   - Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf  (16,03 GiB)
   - Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf  (10,73 GiB)
 
-2. DRIVERS & REQUISITOS
------------------------
-- NVIDIA GTX 970 (4 GiB / 3,5 GiB rapida): driver R580+ com Vulkan 1.3.
-- AMD Radeon RX 7600 (8 GiB): AMD Adrenalin atualizado com Vulkan 1.4.
-- RAM: 32 GiB DDR5 recomendados. Feche abas pesadas do navegador e apps
-  que consumam muita RAM para manter a tabela PLE n-gram (10,73 GiB) e os
-  especialistas MoE (13,6 GiB) bem servidos pelo page cache do Windows.
+2. INICIAR
 
-3. COMO EXECUTAR
-----------------
-- Na RX 7600 (8 GiB): clique duas vezes em  run_rx7600.bat
-- Na GTX 970 (4 GiB) + i7-13700KF: clique duas vezes em  run_gtx970_friend.bat
-  (Tambem e possivel arrastar o shard 00001 sobre o .bat se estiver em outra pasta.)
-
-O navegador abrira em http://127.0.0.1:8080 com interface de chat escura,
-streaming ao vivo, tok/s, VRAM, gpu_moe e host_spill.
-
-4. API COMPATIVEL COM OPENAI
-----------------------------
-- Base URL : http://127.0.0.1:8080/v1
-- Modelos  : GET  http://127.0.0.1:8080/v1/models
-- Chat     : POST http://127.0.0.1:8080/v1/chat/completions (stream true/false)
-- Status   : GET  http://127.0.0.1:8080/api/status
-
-5. VELOCIDADES MEDIDAS (RX 7600 + Ryzen 5 8500G DDR5, threads=8, spill=0)
--------------------------------------------------------------------------
-- Prosa PT (auto k=1, RX 7600 gmoe=4)          : 17,95 tok/s (4,58 GiB VRAM)
-- Prosa EN (auto k=2, RX 7600 gmoe=4)          : 18,26 tok/s (4,58 GiB VRAM)
-- Repetitivo / Codigo (auto k=4, gmoe=4)       : 25,31 tok/s (128/128 exato)
-- Modo GTX 970 (GPU_MOE=0, PT auto k=1)        : 18,82 tok/s (2,66 GiB VRAM)
-- Modo GTX 970 (GPU_MOE=0, Repetitivo PLD k=4) : 25,79 tok/s (128/128 exato)
-
-Estimativa para i7-13700KF (8 P-cores, AVX2) + GTX 970 + 32 GiB DDR5:
-- Prosa M=1 / especulativo k=1: ~14 a 20 tok/s
-- Codigo / texto repetitivo (PLD k=4): ~22 a 35+ tok/s
-- VRAM usada no modo GPU_MOE=0: ~2,66 GiB (sempre abaixo dos 3,5 GiB rapidos)
-  Obs.: para codigo muito repetitivo, voce pode editar run_gtx970_friend.bat
-  e testar --speculative pld --draft-k 4.
+Mantenha o kit dentro da arvore do CodeOxta, com bin/ e packages/ ao lado.
+Use Node.js 22+ e um driver Vulkan atualizado. Os dois atalhos antigos
+abrem o mesmo chat. O motor seleciona o perfil automaticamente.
+Para uso sem instalar Node.js, prefira o pacote CodeOxta-Portable.

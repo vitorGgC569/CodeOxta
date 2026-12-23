@@ -36,6 +36,8 @@ if exist "%OXTA_BIN%" (
 if not exist "%LOCALAPPDATA%\OxtaInfer" mkdir "%LOCALAPPDATA%\OxtaInfer" >nul 2>&1
 set "DAEMON_LOG=%LOCALAPPDATA%\OxtaInfer\daemon.log"
 
+set "VERIFIER=%APP_ROOT%\packages\provider-oxtainfer\src\server\verify-engine.cjs"
+"%NODE_EXE%" "%VERIFIER%" "%APP_ROOT%\bin" || exit /b 1
 echo [1/2] Verificando OxtaInfer Daemon em http://127.0.0.1:8080 ...
 powershell -NoProfile -Command "try { Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/status' -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }"
 if %errorlevel% neq 0 (
@@ -44,6 +46,7 @@ if %errorlevel% neq 0 (
   timeout /t 2 /nobreak >nul
 )
 
+"%NODE_EXE%" "%VERIFIER%" "%APP_ROOT%\bin" --ready || exit /b 1
 echo [2/2] Iniciando CodeOxta em http://127.0.0.1:3773 ...
 echo       Na 1a abertura, copie o pairingUrl ou Token exibido abaixo
 echo       e cole no navegador (a sessao fica salva depois).

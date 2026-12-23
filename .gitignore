@@ -56,3 +56,4 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+/desktop-oxta/stage-*/

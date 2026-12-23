@@ -1,5 +1,7 @@
 param(
-    [switch]$SkipPortableRefresh
+    [switch]$SkipPortableRefresh,
+    [string]$OutputRoot,
+    [string]$PortableBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,6 +15,16 @@ $OutDir = Join-Path $RepoRoot "dist-installer"
 $IconPath = Join-Path $RepoRoot "desktop-oxta\assets\mochi-icon.ico"
 $BuilderBin = Join-Path $RepoRoot "apps\desktop\node_modules\.bin\electron-builder.cmd"
 
+if ($PortableBuild) {
+    if (-not $SkipPortableRefresh) { throw "Use -SkipPortableRefresh with -PortableBuild" }
+    $PortableDir = (Resolve-Path -LiteralPath $PortableBuild).Path
+}
+if ($OutputRoot) {
+    $OutDir = [System.IO.Path]::GetFullPath($OutputRoot)
+    if (Test-Path -LiteralPath $OutDir) { throw "Use a new output directory" }
+}
+$StageDir = Join-Path $DesktopDir ("stage-" + [Guid]::NewGuid())
+$env:CODEOXTA_PORTABLE_DIR = $PortableDir
 if (-not $SkipPortableRefresh) {
     Write-Host "[1/3] Refreshing CodeOxta-Portable payload..." -ForegroundColor Cyan
     & powershell -NoProfile -ExecutionPolicy Bypass -File $PortableScript -SkipZip
@@ -22,13 +34,23 @@ if (-not $SkipPortableRefresh) {
 if (-not (Test-Path (Join-Path $PortableDir "bin\oxtainfer-cli.exe"))) {
     throw "Missing payload at $PortableDir"
 }
+$Verifier = Join-Path $RepoRoot "packages\provider-oxtainfer\src\server\verify-engine.cjs"
+& node $Verifier "$RepoRoot\bin" --package
+if ($LASTEXITCODE) { throw "Invalid engine package" }
+& node $Verifier "$PortableDir\bin" --package
+if ($LASTEXITCODE) { throw "Invalid staged engine package" }
+if ((Get-FileHash "$RepoRoot\bin\oxtainfer.json").Hash -ne (Get-FileHash "$PortableDir\bin\oxtainfer.json").Hash -or
+    (Get-FileHash $Verifier).Hash -ne (Get-FileHash "$PortableDir\packages\provider-oxtainfer\src\server\verify-engine.cjs").Hash) {
+    throw "Stale portable build"
+}
 if (-not (Test-Path $BuilderBin)) {
     throw "Missing electron-builder at $BuilderBin"
 }
 
 Write-Host "[2/3] Staging desktop-oxta Electron shell..." -ForegroundColor Cyan
-if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
-if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
+if (Test-Path -LiteralPath $OutDir) {
+    $OutDir = Join-Path $RepoRoot ("dist-installer\" + $AppVersion + "-" + [Guid]::NewGuid())
+}
 New-Item -ItemType Directory -Force -Path $StageDir, $OutDir | Out-Null
 
 Copy-Item -Force (Join-Path $DesktopDir "package.json") $StageDir
@@ -107,6 +129,12 @@ $UnpackedExe = Join-Path $OutDir "win-unpacked\CodeOxta.exe"
 
 if (-not (Test-Path $SetupExe)) { throw "Expected installer not found at $SetupExe" }
 if (-not (Test-Path $UnpackedExe)) { throw "Expected executable not found at $UnpackedExe" }
+
+$InstalledBin = Join-Path $OutDir "win-unpacked\resources\payload\bin"
+& node $Verifier $InstalledBin --package
+if ($LASTEXITCODE -or (Get-FileHash "$RepoRoot\bin\oxtainfer.json").Hash -ne (Get-FileHash "$InstalledBin\oxtainfer.json").Hash) {
+    throw "Installer engine differs from verified package"
+}
 
 foreach ($f in @($SetupExe, $UnpackedExe)) {
     $szMB = [math]::Round((Get-Item $f).Length / 1MB, 2)

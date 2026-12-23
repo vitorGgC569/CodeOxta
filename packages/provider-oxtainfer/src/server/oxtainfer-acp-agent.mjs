@@ -4,6 +4,7 @@
  * Uses Node.js built-ins only and scopes local coding tools to session.cwd.
  */
 import * as NodeChildProcess from "node:child_process";
+import verification from "./verify-engine.cjs";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -469,13 +470,20 @@ async function fetchStatus(signal) {
 
 let ensureDaemonPromise = null;
 async function ensureDaemonRunning() {
+  const bin = resolveBinaryPath();
+  if (NodePath.basename(bin).toLowerCase() !== "oxtainfer-cli.exe") {
+    throw new Error("Selecione o executável assinado oxtainfer-cli.exe.");
+  }
+  const manifest = verification.verifyEngine(NodePath.dirname(bin));
   const alive = await fetchStatus();
-  if (alive) return alive;
+  if (alive) {
+    verification.checkDaemon(alive, manifest);
+    return alive;
+  }
   if (ensureDaemonPromise) return ensureDaemonPromise;
 
   ensureDaemonPromise = (async () => {
     try {
-      const bin = resolveBinaryPath();
       if (!NodeFS.existsSync(bin)) {
         throw new Error(`Binário OxtaInfer não encontrado em ${bin}`);
       }
@@ -496,7 +504,10 @@ async function ensureDaemonRunning() {
       const deadline = Date.now() + 20_000;
       while (Date.now() < deadline) {
         const st = await fetchStatus();
-        if (st) return st;
+        if (st) {
+          verification.checkDaemon(st, manifest);
+          return st;
+        }
         await sleep(300);
       }
       throw new Error(`OxtaInfer daemon não respondeu em ${DEFAULT_DAEMON_URL} após 20s.`);
@@ -541,13 +552,9 @@ async function waitUntilModelReady(sessionId, model, signal) {
     st = await fetchStatus(signal);
     if (st) {
       if (st.phase === "ready" && st.active_model === model) {
-        const spill = st.host_spill_bytes ?? 0;
         const vram =
           typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
-        sendThought(
-          sessionId,
-          `Modelo pronto: ${label} (${vram} MiB VRAM, host spill ${spill} B)\n`,
-        );
+        sendThought(sessionId, `Modelo pronto: ${label} (${vram} MiB VRAM)\n`);
         return st;
       }
       if (st.phase === "error" && st.active_model === model) {
@@ -583,10 +590,7 @@ async function waitUntilModelReady(sessionId, model, signal) {
       } else if (phaseKey !== lastPhase) {
         const activeLabel =
           st.active_model && st.active_model !== model ? `${st.active_model} -> ${label}` : label;
-        sendThought(
-          sessionId,
-          `Preparando modelo ${activeLabel}: carregando na GPU (0 host spill)...\n`,
-        );
+        sendThought(sessionId, `Preparando modelo ${activeLabel}: carregando...\n`);
         lastPhase = phaseKey;
         lastPctBucket = -1;
       }

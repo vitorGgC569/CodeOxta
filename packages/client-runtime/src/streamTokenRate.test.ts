@@ -50,7 +50,7 @@ describe("streamTokenRate", () => {
     const key = "test-status-lines";
     clearStreamTokenProgress(key);
     const prepText =
-      "Preparando modelo Qwen4-35B-A3B (Padrão · OxtaInfer): carregando na GPU (0 host spill)...\nModelo pronto: Qwen4-35B-A3B (4578 MiB VRAM, host spill 0 B)\n";
+      "Preparando modelo Qwen4-35B-A3B (Padrão · OxtaInfer): carregando...\nModelo pronto: Qwen4-35B-A3B (4578 MiB VRAM)\n";
     recordStreamTokenProgress(key, prepText, 1_000);
     expect(estimateTokenCount(prepText)).toBe(0);
     expect(formatStreamTokenRate(key, 1_000)).toBe("");

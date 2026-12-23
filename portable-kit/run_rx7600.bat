@@ -1,7 +1,6 @@
 @echo off
 setlocal
-title OxtaInfer · Qwen4-35B-A3B (RX 7600 8 GiB)
-
+title OxtaInfer - Chat local
 set "DIR=%~dp0"
 set "GGUF=%~1"
 if "%GGUF%"=="" set "GGUF=%DIR%Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
@@ -17,20 +16,7 @@ if not exist "%GGUF%" (
   exit /b 1
 )
 
-set "OXTAINFER_GPU_MOE_LAYERS=auto"
-set "OXTAINFER_MOE_VRAM_HEADROOM_MIB=384"
-
-echo Iniciando OxtaInfer Qwen4-35B-A3B (RX 7600 auto-MoE, headroom=384 MiB, threads=8)...
-echo Abra no navegador: http://127.0.0.1:8080
-start "" http://127.0.0.1:8080
-
-"%DIR%oxtainfer-cli.exe" qwen4-serve ^
-  --gguf "%GGUF%" ^
-  --host 127.0.0.1 ^
-  --port 8080 ^
-  --max-ctx 4096 ^
-  --threads 8 ^
-  --speculative auto ^
-  --draft-k 2
-
+node "%DIR%..\packages\provider-oxtainfer\src\server\verify-engine.cjs" "%DIR%..\bin" || exit /b 1
+echo Abra http://127.0.0.1:8080 quando o modelo estiver pronto.
+"%DIR%..\bin\oxtainfer-cli.exe" chat --gguf "%GGUF%"
 pause

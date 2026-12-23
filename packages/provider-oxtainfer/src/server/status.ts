@@ -170,7 +170,7 @@ export const buildInitialOxtaInferProviderSnapshot = (
   Effect.map(DateTime.now, (now) =>
     snapshot(settings, DateTime.formatIso(now), {
       installed: true,
-      version: "universal-v3",
+      version: null,
       status: settings.enabled ? "ready" : "warning",
       auth: { status: "authenticated", label: "Local GPU · OxtaInfer" },
       ...(settings.enabled ? {} : { message: "OxtaInfer is disabled in CodeOxta settings." }),
@@ -195,10 +195,11 @@ interface DaemonStatus {
   readonly active_model?: string | null;
   readonly adapter_name?: string;
   readonly vram_allocated_mib?: number;
-  readonly host_spill_bytes?: number;
+  readonly service?: string;
+  readonly api_version?: number;
+  readonly version?: string;
   readonly progress_pct?: number;
   readonly mb_per_s?: number;
-  readonly gtx970_safe_mode?: boolean;
   readonly message?: string;
 }
 
@@ -210,20 +211,15 @@ function formatDaemonMessage(st: DaemonStatus | undefined): string | undefined {
     return `Baixando ${st.active_model ?? "modelo"}: ${pct}% (${speed} MB/s)`;
   }
   if (st.phase === "loading") {
-    return `Carregando ${st.active_model ?? "modelo"} na GPU (0 host spill)...`;
+    return `Carregando ${st.active_model ?? "modelo"}...`;
   }
   if (st.phase === "ready" && st.active_model) {
     const vram = typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
-    const spill = st.host_spill_bytes ?? 0;
     const gpu = st.adapter_name ? `${st.adapter_name} · ` : "";
-    const safe = st.gtx970_safe_mode ? " · Modo GTX 970" : "";
-    return `${gpu}${st.active_model} pronto (${vram} MiB VRAM, spill ${spill} B)${safe}`;
+    return `${gpu}${st.active_model} pronto (${vram} MiB VRAM)`;
   }
   if (st.phase === "error" && st.message) {
     return st.message;
-  }
-  if (st.gtx970_safe_mode) {
-    return "Pronto · Modo seguro GTX 970 ativo (GPU_MOE=0, zero host spill).";
   }
   return undefined;
 }
@@ -260,6 +256,16 @@ export const checkOxtaInferProviderStatus = Effect.fn("checkOxtaInferProviderSta
   );
   const liveModels = Array.isArray(modelsPayload?.models) ? modelsPayload.models : undefined;
 
+  if (liveStatus && (liveStatus.service !== "oxtainfer" || liveStatus.api_version !== 1)) {
+    return snapshot(settings, checkedAt, {
+      installed: exists,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Serviço local incompatível. Confira a porta do OxtaInfer.",
+    });
+  }
+
   if (!exists && !liveModels) {
     return snapshot(settings, checkedAt, {
       installed: false,
@@ -282,7 +288,7 @@ export const checkOxtaInferProviderStatus = Effect.fn("checkOxtaInferProviderSta
     checkedAt,
     {
       installed: true,
-      version: "universal-v3",
+      version: liveStatus?.version ?? null,
       status: "ready",
       auth: { status: "authenticated", label: authLabel },
       ...(statusMessage ? { message: statusMessage } : {}),

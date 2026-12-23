@@ -9,3 +9,7 @@ packages/issue-tracker-linear/schema/** linguist-generated
 apps/server/schema/** linguist-generated
 **/*.graphql.ts linguist-generated
 packages/shared/src/htmlRender/assets.generated.ts linguist-generated
+# Preserve signed manifest bytes across Git clients.
+/bin/oxtainfer.json -text
+/bin/oxtainfer.sig -text
+/bin/oxtainfer-cli.exe binary

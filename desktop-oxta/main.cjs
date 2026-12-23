@@ -9,12 +9,12 @@ const os = require("node:os");
 const path = require("node:path");
 
 const pkg = require("./package.json");
-const APP_VERSION = String(pkg.version || "1.2.0");
+const APP_VERSION = String(pkg.version || "1.2.1");
 const GITHUB_REPO = "vitorGgC569/CodeOxta";
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
-// Zero VRAM used by Chromium so the GTX 970 keeps full fast-VRAM headroom for OxtaInfer.
+// Keep the UI lightweight on devices with limited graphics memory.
 app.disableHardwareAcceleration();
 
 function getArgValue(name) {
@@ -176,8 +176,12 @@ function ensureLocalDirs() {
 
 async function ensureDaemonStarted() {
   if (SMOKE_TEST) return;
+  const { verifyEngine, checkDaemon } = require(
+    path.join(PAYLOAD_ROOT, "packages", "provider-oxtainfer", "src", "server", "verify-engine.cjs"),
+  );
+  const manifest = verifyEngine(path.dirname(OXTA_BIN));
   const alive = await httpGetJson(`${DAEMON_URL}/api/status`, 1200);
-  if (alive.ok) return;
+  if (alive.ok) return checkDaemon(alive.json, manifest);
   if (!fs.existsSync(OXTA_BIN)) {
     throw new Error(`Motor OxtaInfer nao encontrado em:\n${OXTA_BIN}`);
   }
@@ -209,9 +213,10 @@ async function ensureDaemonStarted() {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline && !isQuitting) {
     const check = await httpGetJson(`${DAEMON_URL}/api/status`, 1000);
-    if (check.ok) return;
+    if (check.ok) return checkDaemon(check.json, manifest);
     await sleep(300);
   }
+  throw new Error("OxtaInfer nao iniciou em 15 segundos.");
 }
 
 async function startCodeOxtaServer() {
@@ -299,6 +304,21 @@ function runDoctorDialog() {
     dialog.showErrorBox("OxtaInfer Doctor", `Binario nao encontrado:\n${OXTA_BIN}`);
     return;
   }
+  try {
+    require(
+      path.join(
+        PAYLOAD_ROOT,
+        "packages",
+        "provider-oxtainfer",
+        "src",
+        "server",
+        "verify-engine.cjs",
+      ),
+    ).verifyEngine(path.dirname(OXTA_BIN));
+  } catch (err) {
+    dialog.showErrorBox("OxtaInfer", err.message);
+    return;
+  }
   childProcess.execFile(
     OXTA_BIN,
     ["doctor"],
@@ -338,9 +358,7 @@ async function showStatusDialog() {
     `Modelo ativo: ${s.active_model || "(nenhum carregado)"}`,
     `GPU: ${s.adapter_name || "(aguardando carga)"}`,
     `VRAM alocada: ${typeof s.vram_allocated_mib === "number" ? s.vram_allocated_mib.toFixed(0) : "0"} MiB`,
-    `Host spill: ${s.host_spill_bytes ?? 0} bytes`,
-    `Modo Seguro GTX 970: ${s.gtx970_safe_mode ? "ATIVO (GPU_MOE=0)" : "INATIVO"}`,
-    `Threads CPU: ${h.cpu_threads ?? "?"} / ${h.logical_threads ?? "?"} (AVX2=${h.avx2 ? "SIM" : "NAO"})`,
+    `CPU: ${h.logical_threads ?? "?"} threads logicas`,
     `Ultima velocidade: ${typeof s.last_decode_tok_per_s === "number" ? s.last_decode_tok_per_s.toFixed(2) : "0.00"} tok/s`,
     `Requisicoes: ${s.total_requests ?? 0}`,
     `Pasta de modelos: ${s.models_dir || MODELS_DIR}`,
@@ -512,7 +530,7 @@ function showAboutDialog() {
       detail: [
         "IDE de programacao local com motor nativo OxtaInfer (Rust + Vulkan).",
         `Repositorio: https://github.com/${GITHUB_REPO}`,
-        "Zero nuvem · Zero Python · Suporte GTX 970 (0 host spill).",
+        "Zero nuvem · Zero Python · Execucao local.",
       ].join("\n"),
       buttons: ["Abrir GitHub", "OK"],
       defaultId: 1,
@@ -569,7 +587,7 @@ function buildAppMenu() {
       label: "OxtaInfer",
       submenu: [
         { label: "Diagnostico de Hardware (doctor)", click: runDoctorDialog },
-        { label: "Status do Motor (GPU / VRAM / Spill)", click: () => showStatusDialog() },
+        { label: "Status do Motor (GPU / VRAM)", click: () => showStatusDialog() },
         { type: "separator" },
         { label: "Preparar / Baixar Qwen4-35B-A3B", click: () => prepareQwen4() },
         { label: "Liberar VRAM (Descarregar Modelo)", click: () => unloadModel() },

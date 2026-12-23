@@ -1,16 +1,26 @@
 param(
-    [switch]$SkipZip
+    [switch]$SkipZip,
+    [string]$OutputRoot,
+    [string]$ServerBuild
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $OutRoot = Join-Path $RepoRoot "dist-friend"
+if ($OutputRoot) {
+    if (Test-Path -LiteralPath $OutputRoot) { throw "Use a new output directory." }
+    $OutRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+}
 $Stage = Join-Path $OutRoot "CodeOxta-Portable"
 $ZipPath = Join-Path $OutRoot "CodeOxta-Portable-Win64.zip"
 
 $NodeSrc = (Get-Command node).Source
 $OxtaBin = Join-Path $RepoRoot "bin\oxtainfer-cli.exe"
 $ServerDist = Join-Path $RepoRoot "apps\server\dist"
+if ($ServerBuild) { $ServerDist = (Resolve-Path -LiteralPath $ServerBuild).Path }
+$Verifier = Join-Path $RepoRoot "packages\provider-oxtainfer\src\server\verify-engine.cjs"
+& $NodeSrc $Verifier (Join-Path $RepoRoot "bin") --package
+if ($LASTEXITCODE) { throw "Invalid engine distribution" }
 $AcpScript = Join-Path $RepoRoot "packages\provider-oxtainfer\src\server\oxtainfer-acp-agent.mjs"
 
 if (-not (Test-Path $OxtaBin)) { throw "Missing $OxtaBin. Copy compiled oxtainfer-cli.exe into bin\ first." }
@@ -19,20 +29,30 @@ if (-not (Test-Path (Join-Path $ServerDist "client\index.html"))) { throw "Missi
 if (-not (Test-Path $AcpScript)) { throw "Missing $AcpScript." }
 
 Write-Host "Preparing portable package at $Stage ..." -ForegroundColor Cyan
-if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
+if (Test-Path -LiteralPath $Stage) {
+    $resolved = (Resolve-Path -LiteralPath $Stage).Path
+    if ($resolved -ne (Join-Path $RepoRoot "dist-friend\CodeOxta-Portable") -or
+        (Get-Item -LiteralPath $OutRoot).LinkType -or (Get-Item -LiteralPath $Stage).LinkType) {
+        throw "Unsafe portable directory"
+    }
+    Move-Item -LiteralPath $resolved -Destination ($resolved + ".previous-" + [Guid]::NewGuid())
+}
 New-Item -ItemType Directory -Force -Path "$Stage\runtime", "$Stage\bin", "$Stage\apps\server\dist", "$Stage\packages\provider-oxtainfer\src\server", "$Stage\models" | Out-Null
 
 # 1. Embedded Node.js runtime (zero Node installation needed)
 Copy-Item -Force $NodeSrc "$Stage\runtime\node.exe"
 
-# 2. OxtaInfer x86-64-v3 native binary (zero AVX-512)
-Copy-Item -Force $OxtaBin "$Stage\bin\oxtainfer-cli.exe"
+# 2. Verified runtime and signed manifest
+Copy-Item -LiteralPath $OxtaBin, "$RepoRoot\bin\oxtainfer.json", "$RepoRoot\bin\oxtainfer.sig" -Destination "$Stage\bin"
+& $NodeSrc $Verifier "$Stage\bin" --package
+if ($LASTEXITCODE) { throw "Invalid staged engine" }
 
 # 3. Built CodeOxta server + web client (excluding *.map to keep zip small)
 robocopy $ServerDist "$Stage\apps\server\dist" /E /XF *.map /NFL /NDL /NJH /NJS /NC /NS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy server dist failed ($LASTEXITCODE)" }
 
 # 4. Self-contained ACP bridge script
+Copy-Item -Force $Verifier "$Stage\packages\provider-oxtainfer\src\server\verify-engine.cjs"
 Copy-Item -Force $AcpScript "$Stage\packages\provider-oxtainfer\src\server\oxtainfer-acp-agent.mjs"
 
 # 4b. Minimal Windows x64 native runtime externals required by apps/server/dist/bin.mjs
@@ -70,7 +90,7 @@ function Copy-PnpmPackage {
     }
     $dst = Join-Path $StageNodeModules $PkgName
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-    robocopy $src $dst /E /XD node_modules /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+    robocopy $src $dst /E /XD node_modules /XF *.pdb /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed for $PkgName ($LASTEXITCODE)" }
     Write-Host "  + bundled runtime dep: $PkgName" -ForegroundColor DarkGray
 }
@@ -121,6 +141,8 @@ if not exist "%OXTA_BIN%" (
 if not exist "%LOCALAPPDATA%\OxtaInfer" mkdir "%LOCALAPPDATA%\OxtaInfer" >nul 2>&1
 set "DAEMON_LOG=%LOCALAPPDATA%\OxtaInfer\daemon.log"
 
+set "VERIFIER=%APP_ROOT%\packages\provider-oxtainfer\src\server\verify-engine.cjs"
+"%NODE_EXE%" "%VERIFIER%" "%APP_ROOT%\bin" || exit /b 1
 echo [1/2] Verificando OxtaInfer Daemon em http://127.0.0.1:8080 ...
 powershell -NoProfile -Command "try { Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/status' -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }"
 if %errorlevel% neq 0 (
@@ -129,6 +151,7 @@ if %errorlevel% neq 0 (
   timeout /t 2 /nobreak >nul
 )
 
+"%NODE_EXE%" "%VERIFIER%" "%APP_ROOT%\bin" --ready || exit /b 1
 echo [2/2] Iniciando CodeOxta em http://127.0.0.1:3773 ...
 echo       Na 1a abertura, copie o pairingUrl ou Token exibido abaixo
 echo       e cole no navegador (a sessao fica salva depois).
@@ -164,21 +187,10 @@ if "%GGUF%"=="" (
   exit /b 1
 )
 
-rem Modo seguro para GTX 970 (mantem VRAM ~2,66 GiB, abaixo dos 3,5 GiB rapidos Maxwell)
-set "OXTAINFER_GPU_MOE_LAYERS=0"
-
-echo Iniciando Qwen4-35B-A3B (GPU_MOE=0, threads=8, speculative auto k=4)...
-echo Abra no navegador: http://127.0.0.1:8080
-start "" http://127.0.0.1:8080
-
-"%APP_ROOT%\bin\oxtainfer-cli.exe" qwen4-serve ^
-  --gguf "%GGUF%" ^
-  --host 127.0.0.1 ^
-  --port 8080 ^
-  --max-ctx 4096 ^
-  --threads 8 ^
-  --speculative auto ^
-  --draft-k 4
+echo Iniciando chat local...
+"%APP_ROOT%\runtime\node.exe" "%APP_ROOT%\packages\provider-oxtainfer\src\server\verify-engine.cjs" "%APP_ROOT%\bin" || exit /b 1
+echo Abra http://127.0.0.1:8080 quando o modelo estiver pronto.
+"%APP_ROOT%\bin\oxtainfer-cli.exe" chat --gguf "%GGUF%"
 
 pause
 '@
@@ -188,6 +200,7 @@ $DoctorBat = @'
 setlocal
 title OxtaInfer - Diagnostico de Hardware
 cd /d "%~dp0"
+"%~dp0runtime\node.exe" "%~dp0packages\provider-oxtainfer\src\server\verify-engine.cjs" "%~dp0bin" || exit /b 1
 "%~dp0bin\oxtainfer-cli.exe" doctor
 echo.
 pause
@@ -256,7 +269,7 @@ pause
 $Readme = @'
 ========================================================================
   CodeOxta + OxtaInfer Portable (Windows 64-bit)
-  Pronto para GTX 970 (4 GiB) + i7-13700KF + 32 GiB DDR5
+  Verifique a compatibilidade com o diagnostico local.
   Zero instalacao de Python, PyTorch, Node.js, Git ou Rust!
 ========================================================================
 
@@ -274,9 +287,7 @@ $Readme = @'
 Execute:
   Diagnostico-Hardware.bat
 
-Ele mostra sua GPU Vulkan, VRAM livre, suporte AVX2, confirma que o
-binario x86-64-v3 NAO precisa de AVX-512, e indica se o Modo Seguro
-GTX 970 (OXTAINFER_GPU_MOE_LAYERS=0, ~2,66 GiB VRAM) foi ativado.
+O diagnostico mostra a GPU, a memoria disponivel e os modelos instalados.
 
 3. BAIXAR O MODELO PRINCIPAL (OPCIONAL ANTES DE ABRIR)
 ------------------------------------------------------
@@ -304,11 +315,7 @@ nesta propria pasta.)
 
 5. MODELOS DISPONIVEIS NO SELETOR UNICO OXTA
 --------------------------------------------
-- qwen4-35b-a3b (Padrao, 26,76 GiB): melhor qualidade. Na GTX 970 usa
-  ~2,66 GiB VRAM (sempre abaixo dos 3,5 GiB rapidos) + experts na DDR5.
-- qwen3-4b (2,33 GiB, Q4_K_M): ultra-rapido, cabe 100% na GTX 970!
-- qwen3-8b (3,18 GiB, UD-IQ3_XXS): meio-termo rapido e inteligente.
-- muse-glimmer-1.5-30b (12,22 GiB): arquitetura densa Universal v3.
+- qwen4-35b-a3b (Padrao), qwen3-4b, qwen3-8b e muse-glimmer-1.5-30b.
 
 6. THINKING MODE (RACIOCINIO)
 -----------------------------
@@ -317,17 +324,10 @@ No CodeOxta, use o seletor Thinking:
 - Low   : raciocinio curto antes da resposta
 - High / XHigh : raciocinio mais profundo para problemas complexos
 
-7. VELOCIDADES ESPERADAS NA GTX 970 + i7-13700KF + 32 GiB DDR5
---------------------------------------------------------------
-- Qwen4-35B-A3B prosa (auto, MTP k=1 automatico) : ~14-20 tok/s
-- Qwen4-35B-A3B codigo / repetitivo (PLD k=4)    : ~22-35+ tok/s
-- Qwen3-4B (100% VRAM na GTX 970)                : muito mais rapido!
-
-8. LOGS E SUPORTE
+7. LOGS E SUPORTE
 -----------------
 - Log do daemon: %LOCALAPPDATA%\OxtaInfer\daemon.log
-- Qualquer erro de VRAM insuficiente (VK_ERROR_OUT_OF_DEVICE_MEMORY)
-  significa que outro app esta usando a GPU. Feche-o e tente de novo.
+- Se faltar memoria, feche outros aplicativos ou escolha um modelo menor.
 '@
 
 $enc = New-Object System.Text.UTF8Encoding($false)
