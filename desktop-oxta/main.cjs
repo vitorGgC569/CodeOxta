@@ -9,7 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const pkg = require("./package.json");
-const APP_VERSION = String(pkg.version || "1.2.1");
+const APP_VERSION = String(pkg.version || "1.2.5");
 const GITHUB_REPO = "vitorGgC569/CodeOxta";
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -71,6 +71,7 @@ let daemonProc = null;
 let startedDaemon = false;
 let currentAppUrl = `http://127.0.0.1:${SERVER_PORT}`;
 let isQuitting = false;
+let isUpdatingApp = false;
 
 function httpGetJson(url, timeoutMs = 2000) {
   return new Promise((resolve) => {
@@ -469,6 +470,244 @@ function httpsGetJson(url, timeoutMs = 8000, redirects = 3) {
   });
 }
 
+function escapePsSingleQuote(str) {
+  return String(str).replace(/'/g, "''");
+}
+
+function downloadFileWithProgress(url, destPath, onProgress, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    if (!String(url).startsWith("https://")) {
+      reject(new Error("URL de atualizacao precisa usar HTTPS."));
+      return;
+    }
+    const partPath = `${destPath}.part`;
+    let settled = false;
+    let fileStream = null;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try {
+        fileStream?.destroy();
+      } catch {}
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {}
+      reject(err);
+    };
+
+    const req = https.get(
+      url,
+      {
+        headers: { "User-Agent": `CodeOxta/${APP_VERSION}` },
+      },
+      (res) => {
+        if (
+          res.statusCode >= 300 &&
+          res.statusCode < 400 &&
+          res.headers.location &&
+          redirects > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          if (!nextUrl.startsWith("https://")) {
+            fail(new Error("Redirecionamento inseguro bloqueado."));
+            return;
+          }
+          settled = true;
+          resolve(downloadFileWithProgress(nextUrl, destPath, onProgress, redirects - 1));
+          return;
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          fail(new Error(`Falha no download (HTTP ${res.statusCode}).`));
+          return;
+        }
+        const totalBytes = Number(res.headers["content-length"]) || 0;
+        let downloadedBytes = 0;
+        try {
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+          fileStream = fs.createWriteStream(partPath);
+        } catch (err) {
+          fail(err);
+          return;
+        }
+        res.on("data", (chunk) => {
+          downloadedBytes += chunk.length;
+          if (typeof onProgress === "function") {
+            onProgress(downloadedBytes, totalBytes);
+          }
+        });
+        res.on("error", fail);
+        fileStream.on("error", fail);
+        fileStream.on("finish", () => {
+          if (settled) return;
+          settled = true;
+          fileStream.close((closeErr) => {
+            if (closeErr) {
+              try {
+                if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+              } catch {}
+              reject(closeErr);
+              return;
+            }
+            try {
+              fs.renameSync(partPath, destPath);
+              resolve(destPath);
+            } catch (renameErr) {
+              try {
+                if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+              } catch {}
+              reject(renameErr);
+            }
+          });
+        });
+        res.pipe(fileStream);
+      },
+    );
+
+    req.setTimeout(30_000, () => {
+      req.destroy(new Error("Tempo esgotado durante o download da atualizacao."));
+    });
+    req.on("error", fail);
+  });
+}
+
+async function downloadAndInstallUpdate(setupAsset, latestVer, releaseUrl) {
+  const downloadUrl = setupAsset.browser_download_url || releaseUrl;
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone Electron shell outside Effect runtime
+  if (!app.isPackaged || process.platform !== "win32") {
+    await shell.openExternal(downloadUrl);
+    return;
+  }
+  if (isUpdatingApp) {
+    dialog.showMessageBox(mainWin || undefined, {
+      type: "info",
+      title: "CodeOxta - Atualizacao",
+      message: "O download da atualizacao ja esta em andamento.",
+      buttons: ["OK"],
+    });
+    return;
+  }
+  const assetName = String(setupAsset.name || "");
+  if (!/^CodeOxta-Setup-[0-9A-Za-z._-]+\.exe$/i.test(assetName)) {
+    await shell.openExternal(releaseUrl);
+    return;
+  }
+
+  const updateDir = path.join(os.tmpdir(), "CodeOxta-update");
+  const destPath = path.join(updateDir, path.basename(assetName));
+  isUpdatingApp = true;
+  let lastPct = -1;
+
+  try {
+    await downloadFileWithProgress(downloadUrl, destPath, (downloaded, total) => {
+      if (!mainWin || mainWin.isDestroyed()) return;
+      if (total > 0) {
+        const ratio = Math.min(1, Math.max(0, downloaded / total));
+        const pct = Math.floor(ratio * 100);
+        if (pct !== lastPct) {
+          lastPct = pct;
+          mainWin.setProgressBar(ratio);
+          mainWin.setTitle(`CodeOxta - Baixando v${latestVer} (${pct}%)`);
+        }
+      } else {
+        mainWin.setProgressBar(2);
+      }
+    });
+
+    const stat = fs.statSync(destPath);
+    if (
+      typeof setupAsset.size === "number" &&
+      setupAsset.size > 0 &&
+      stat.size !== setupAsset.size
+    ) {
+      throw new Error(
+        `Tamanho inesperado do instalador (${stat.size} != ${setupAsset.size} bytes).`,
+      );
+    }
+    const fd = fs.openSync(destPath, "r");
+    const sig = Buffer.alloc(2);
+    try {
+      fs.readSync(fd, sig, 0, 2, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (sig[0] !== 0x4d || sig[1] !== 0x5a) {
+      throw new Error("Arquivo baixado nao e um executavel Windows valido.");
+    }
+  } catch (err) {
+    try {
+      if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    } catch {}
+    const { response } = await dialog.showMessageBox(mainWin || undefined, {
+      type: "warning",
+      title: "CodeOxta - Falha na Atualizacao",
+      message: "Nao foi possivel baixar a atualizacao automaticamente.",
+      detail: err.message || String(err),
+      buttons: ["Abrir no Navegador", "Fechar"],
+      defaultId: 0,
+    });
+    if (response === 0) await shell.openExternal(releaseUrl);
+    return;
+  } finally {
+    isUpdatingApp = false;
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.setProgressBar(-1);
+      mainWin.setTitle("CodeOxta");
+    }
+  }
+
+  const { response } = await dialog.showMessageBox(mainWin || undefined, {
+    type: "info",
+    title: "CodeOxta - Atualizacao Pronta",
+    message: `CodeOxta v${latestVer} baixado e pronto para instalar.`,
+    detail: "O CodeOxta sera fechado, atualizado automaticamente e reaberto em seguida.",
+    buttons: ["Reiniciar e Atualizar", "Depois"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return;
+
+  const installDir = path.dirname(process.execPath);
+  const appExe = process.execPath;
+  const scriptPath = path.join(updateDir, "apply-update.ps1");
+  const psLines = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$parentPid = ${process.pid}`,
+    "$deadline = (Get-Date).AddSeconds(10)",
+    "while ((Get-Date) -lt $deadline) {",
+    "  if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 200",
+    "}",
+    `$setupExe = '${escapePsSingleQuote(destPath)}'`,
+    `$installDir = '${escapePsSingleQuote(installDir)}'`,
+    `$appExe = '${escapePsSingleQuote(appExe)}'`,
+    'Start-Process -FilePath $setupExe -ArgumentList "/S /D=$installDir" -Wait',
+    "Start-Sleep -Milliseconds 500",
+    "if (Test-Path $appExe) { Start-Process -FilePath $appExe }",
+    "Remove-Item -Force $setupExe -ErrorAction SilentlyContinue",
+    "Remove-Item -Force $PSCommandPath -ErrorAction SilentlyContinue",
+  ];
+  fs.writeFileSync(scriptPath, psLines.join("\r\n"), "utf8");
+
+  const child = childProcess.spawn(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
+  child.unref();
+
+  isQuitting = true;
+  cleanupChildren();
+  app.exit(0);
+}
+
 async function checkForUpdates({ interactive = false } = {}) {
   const res = await httpsGetJson(RELEASES_API_URL, 8000);
   if (!res.ok || !res.json || !res.json.tag_name) {
@@ -522,7 +761,7 @@ async function checkForUpdates({ interactive = false } = {}) {
   });
 
   if (setupAsset && response === 0) {
-    await shell.openExternal(setupAsset.browser_download_url || releaseUrl);
+    await downloadAndInstallUpdate(setupAsset, latestVer, releaseUrl);
   } else if ((setupAsset && response === 1) || (!setupAsset && response === 0)) {
     await shell.openExternal(releaseUrl);
   }

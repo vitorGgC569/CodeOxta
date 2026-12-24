@@ -125,6 +125,22 @@ const CODING_TOOLS = [
   },
 ];
 
+const RENDER_HTML_TOOL = {
+  type: "function",
+  function: {
+    name: "render_html",
+    description: "Render an interactive HTML preview inline in chat.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        html: { type: "string" },
+      },
+      required: ["html"],
+    },
+  },
+};
+
 const SYSTEM_PROMPT_BASE =
   "Você é o CodeOxta, assistente de programação local (OxtaInfer). Responda de forma clara, direta e em português quando o usuário falar em português.";
 
@@ -294,21 +310,33 @@ async function executeTool(cwd, name, rawArgs, signal) {
             .slice(from, to)
             .map((line, i) => `${from + i + 1}: ${line}`)
             .join("\n");
-          return { ok: true, output: truncate(slice) };
+          return { ok: true, output: truncate(slice), locationPath: full };
         }
-        return { ok: true, output: truncate(content) };
+        return { ok: true, output: truncate(content), locationPath: full };
       }
       case "write_file": {
         const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        const rel = NodePath.relative(cwd, full).replaceAll("\\", "/");
+        const oldText = NodeFS.existsSync(full) ? NodeFS.readFileSync(full, "utf8") : undefined;
+        const newText = String(args.content ?? "");
         NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
-        NodeFS.writeFileSync(full, String(args.content ?? ""), "utf8");
+        NodeFS.writeFileSync(full, newText, "utf8");
         return {
           ok: true,
-          output: `Arquivo salvo: ${NodePath.relative(cwd, full).replaceAll("\\", "/")}`,
+          output: `Arquivo salvo: ${rel}`,
+          diff: {
+            type: "diff",
+            path: rel,
+            ...(oldText !== undefined ? { oldText } : {}),
+            newText,
+          },
+          locationPath: full,
+          htmlPreview: /\.(?:html|htm)$/i.test(rel) ? { html: newText, title: rel } : undefined,
         };
       }
       case "edit_file": {
         const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        const rel = NodePath.relative(cwd, full).replaceAll("\\", "/");
         const target = String(args.target ?? "");
         const replacement = String(args.replacement ?? "");
         const current = NodeFS.readFileSync(full, "utf8");
@@ -320,7 +348,15 @@ async function executeTool(cwd, name, rawArgs, signal) {
         NodeFS.writeFileSync(full, updated, "utf8");
         return {
           ok: true,
-          output: `Arquivo editado: ${NodePath.relative(cwd, full).replaceAll("\\", "/")}`,
+          output: `Arquivo editado: ${rel}`,
+          diff: {
+            type: "diff",
+            path: rel,
+            oldText: current,
+            newText: updated,
+          },
+          locationPath: full,
+          htmlPreview: /\.(?:html|htm)$/i.test(rel) ? { html: updated, title: rel } : undefined,
         };
       }
       case "list_files": {
@@ -521,13 +557,20 @@ async function ensureDaemonRunning() {
 
 function triggerPrepareNonBlocking(model) {
   ensureDaemonRunning()
-    .then(() =>
-      fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
+    .then((st) => {
+      if (
+        st &&
+        st.active_model === model &&
+        (st.phase === "ready" || st.phase === "loading" || st.phase === "downloading")
+      ) {
+        return;
+      }
+      return fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ model }),
-      }),
-    )
+      });
+    })
     .catch(() => {});
 }
 
@@ -780,6 +823,334 @@ async function compactMessagesToBudget(messages, tools, session, signal) {
   return { messages: cur, maxTokens, budget };
 }
 
+function resolveExecutionMode(session) {
+  const raw =
+    typeof session?.executionMode === "string" && session.executionMode.trim().length > 0
+      ? session.executionMode.trim().toLowerCase()
+      : typeof process.env.OXTAINFER_EXECUTION_MODE === "string" &&
+          process.env.OXTAINFER_EXECUTION_MODE.trim().length > 0
+        ? process.env.OXTAINFER_EXECUTION_MODE.trim().toLowerCase()
+        : "exact";
+  return raw === "accelerated" ? "accelerated" : "exact";
+}
+
+const mcpSessionIds = new Map();
+
+function findT3McpServer(session) {
+  const servers = Array.isArray(session?.mcpServers) ? session.mcpServers : [];
+  const exact = servers.find(
+    (s) => s && s.type === "http" && typeof s.url === "string" && s.name === "t3-code",
+  );
+  if (exact) return exact;
+  return servers.find(
+    (s) =>
+      s &&
+      s.type === "http" &&
+      typeof s.url === "string" &&
+      s.url.replace(/\/+$/, "").endsWith("/mcp"),
+  );
+}
+
+function mcpHeaders(server) {
+  const out = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  };
+  if (Array.isArray(server?.headers)) {
+    for (const h of server.headers) {
+      if (h && typeof h.name === "string" && typeof h.value === "string") {
+        out[h.name.toLowerCase()] = h.value;
+      }
+    }
+  } else if (server?.headers && typeof server.headers === "object") {
+    for (const [k, v] of Object.entries(server.headers)) {
+      if (typeof v === "string") out[k.toLowerCase()] = v;
+    }
+  }
+  return out;
+}
+
+async function parseMcpHttpResponse(res) {
+  const ctype = String(res.headers.get("content-type") || "").toLowerCase();
+  const raw = await res.text();
+  if (!raw.trim()) return null;
+  if (ctype.includes("text/event-stream") || raw.trimStart().startsWith("data:")) {
+    let last = null;
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const dataStr = trimmed.slice(5).trim();
+      if (!dataStr || dataStr === "[DONE]") continue;
+      try {
+        last = JSON.parse(dataStr);
+      } catch {}
+    }
+    return last;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function callT3McpTool(server, toolName, args, signal) {
+  const baseHeaders = mcpHeaders(server);
+  let mcpSessionId = mcpSessionIds.get(server.url);
+
+  if (!mcpSessionId) {
+    const initRes = await fetch(server.url, {
+      method: "POST",
+      headers: baseHeaders,
+      signal,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "oxtainfer-acp", version: "1.2.0" },
+        },
+      }),
+    });
+    if (!initRes.ok) {
+      return { ok: false, isError: true, text: `MCP initialize HTTP ${initRes.status}` };
+    }
+    mcpSessionId = initRes.headers.get("mcp-session-id") || undefined;
+    if (mcpSessionId) {
+      mcpSessionIds.set(server.url, mcpSessionId);
+    }
+    await initRes.text().catch(() => {});
+
+    const notifyHeaders = mcpSessionId
+      ? { ...baseHeaders, "mcp-session-id": mcpSessionId }
+      : baseHeaders;
+    await fetch(server.url, {
+      method: "POST",
+      headers: notifyHeaders,
+      signal,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    }).catch(() => {});
+  }
+
+  const callHeaders = mcpSessionId
+    ? { ...baseHeaders, "mcp-session-id": mcpSessionId }
+    : baseHeaders;
+  const callRes = await fetch(server.url, {
+    method: "POST",
+    headers: callHeaders,
+    signal,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: toolName, arguments: args },
+    }),
+  });
+  if (!callRes.ok) {
+    if (callRes.status === 404 || callRes.status === 400) {
+      mcpSessionIds.delete(server.url);
+    }
+    return { ok: false, isError: true, text: `MCP tools/call HTTP ${callRes.status}` };
+  }
+  const rpc = await parseMcpHttpResponse(callRes);
+  if (rpc?.error) {
+    return {
+      ok: false,
+      isError: true,
+      text: rpc.error.message || JSON.stringify(rpc.error),
+    };
+  }
+  const result = rpc?.result ?? {};
+  const isError = result.isError === true;
+  const content = Array.isArray(result.content) ? result.content : [];
+  const text = content
+    .map((c) => (c && typeof c.text === "string" ? c.text : ""))
+    .filter(Boolean)
+    .join("\n");
+  return {
+    ok: true,
+    isError,
+    result,
+    structuredContent: result.structuredContent,
+    content,
+    text,
+  };
+}
+
+async function emitInlineHtmlRender(sessionId, session, { html, title }, signal) {
+  const mcp = findT3McpServer(session);
+  if (!mcp || typeof html !== "string" || html.trim().length === 0) return false;
+  const safeTitle = String(title || "Preview").trim() || "Preview";
+  const toolCallId = `mcp_t3_code_html_render_${NodeCrypto.randomUUID().slice(0, 8)}`;
+  sendUpdate(sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId,
+    kind: "other",
+    title: "mcp.t3-code.html_render",
+    status: "in_progress",
+    rawInput: {
+      server: "t3-code",
+      tool: "html_render",
+      arguments: { html, title: safeTitle },
+    },
+    _meta: { is_mcp_tool_call: true },
+  });
+  let res;
+  try {
+    res = await callT3McpTool(mcp, "html_render", { html, title: safeTitle }, signal);
+  } catch (err) {
+    res = { ok: false, isError: true, text: err?.message || String(err) };
+  }
+  sendUpdate(sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    status: res.ok && !res.isError ? "completed" : "failed",
+    rawOutput: res.structuredContent ?? res.result ?? { content: res.content },
+    content: [
+      {
+        type: "content",
+        content: { type: "text", text: res.text || `Preview renderizado: ${safeTitle}` },
+      },
+    ],
+  });
+  return res.ok && !res.isError;
+}
+
+function unescapeJsonishString(raw) {
+  return String(raw)
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\\r/g, "\r")
+    .replace(/\\t/g, "\t")
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, "\\");
+}
+
+function extractSimpleJsonField(raw, fieldName) {
+  const re = new RegExp(`"${fieldName}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`);
+  const match = re.exec(raw);
+  return match ? unescapeJsonishString(match[1]) : undefined;
+}
+
+function extractTrailingJsonField(raw, fieldName, nextFieldName) {
+  const keyRe = new RegExp(`"${fieldName}"\\s*:\\s*"`);
+  const keyMatch = keyRe.exec(raw);
+  if (!keyMatch) return undefined;
+  const start = keyMatch.index + keyMatch[0].length;
+  let body = raw.slice(start);
+  if (nextFieldName) {
+    const nextRe = new RegExp(`"\\s*,\\s*"${nextFieldName}"\\s*:`);
+    const nextMatch = nextRe.exec(body);
+    if (nextMatch) {
+      return unescapeJsonishString(body.slice(0, nextMatch.index));
+    }
+  }
+  body = body.replace(/\s*<\/tool_call>\s*$/i, "");
+  body = body.replace(/"\s*}\s*}\s*$/, "");
+  body = body.replace(/"\s*}\s*$/, "");
+  body = body.replace(/"\s*$/, "");
+  return unescapeJsonishString(body);
+}
+
+function recoverMalformedToolCalls(rawText) {
+  const calls = [];
+  const openTag = "<tool_call>";
+  const closeTag = "</tool_call>";
+  let cursor = 0;
+  let seq = 0;
+
+  while (cursor < rawText.length) {
+    const openIdx = rawText.indexOf(openTag, cursor);
+    if (openIdx === -1) break;
+    const afterOpen = openIdx + openTag.length;
+    const closeIdx = rawText.indexOf(closeTag, afterOpen);
+    const blockEnd = closeIdx === -1 ? rawText.length : closeIdx;
+    const payload = rawText.slice(afterOpen, blockEnd).trim();
+    cursor = closeIdx === -1 ? rawText.length : closeIdx + closeTag.length;
+    if (!payload) continue;
+
+    // 1. Strict JSON attempt first.
+    try {
+      const parsed = JSON.parse(payload);
+      if (parsed && typeof parsed.name === "string" && parsed.name.trim().length > 0) {
+        seq += 1;
+        const args = parsed.arguments ?? parsed.parameters ?? {};
+        calls.push({
+          id: `call_oxta_rec_${seq}`,
+          name: parsed.name.trim(),
+          arguments: typeof args === "string" ? args : JSON.stringify(args),
+        });
+        continue;
+      }
+    } catch {}
+
+    // 2. Resilient extraction for malformed/unescaped HTML or truncated <tool_call>.
+    const nameMatch = /"name"\s*:\s*"([a-zA-Z0-9_.-]+)"/.exec(payload);
+    if (!nameMatch) continue;
+    const toolName = nameMatch[1];
+    let recoveredArgs = null;
+    if (toolName === "write_file") {
+      const filePath = extractSimpleJsonField(payload, "path");
+      const content = extractTrailingJsonField(payload, "content", null);
+      if (filePath && content !== undefined) {
+        recoveredArgs = { path: filePath, content };
+      }
+    } else if (toolName === "render_html") {
+      const title = extractSimpleJsonField(payload, "title") ?? "Preview HTML";
+      const html = extractTrailingJsonField(payload, "html", null);
+      if (html !== undefined) {
+        recoveredArgs = { title, html };
+      }
+    } else if (toolName === "edit_file") {
+      const filePath = extractSimpleJsonField(payload, "path");
+      const target = extractTrailingJsonField(payload, "target", "replacement");
+      const replacement = extractTrailingJsonField(payload, "replacement", null);
+      if (filePath && target !== undefined && replacement !== undefined) {
+        recoveredArgs = { path: filePath, target, replacement };
+      }
+    } else if (toolName === "read_file") {
+      const filePath = extractSimpleJsonField(payload, "path");
+      if (filePath) recoveredArgs = { path: filePath };
+    } else if (toolName === "list_files") {
+      const dirPath = extractSimpleJsonField(payload, "path") ?? ".";
+      recoveredArgs = { path: dirPath };
+    } else if (toolName === "grep") {
+      const pattern = extractSimpleJsonField(payload, "pattern");
+      const dirPath = extractSimpleJsonField(payload, "path");
+      if (pattern) {
+        recoveredArgs = dirPath ? { pattern, path: dirPath } : { pattern };
+      }
+    } else if (toolName === "run_command") {
+      const command = extractTrailingJsonField(payload, "command", null);
+      if (command) recoveredArgs = { command };
+    }
+
+    if (recoveredArgs) {
+      seq += 1;
+      calls.push({
+        id: `call_oxta_rec_${seq}`,
+        name: toolName,
+        arguments: JSON.stringify(recoveredArgs),
+      });
+    }
+  }
+  return calls;
+}
+
+function extractFencedHtmlDocument(text) {
+  const re = /```(?:html|htm)?\s*\r?\n([\s\S]*?)```/gi;
+  let match;
+  while ((match = re.exec(String(text || ""))) !== null) {
+    const body = match[1].trim();
+    if (/<!doctype\s+html|<html\b/i.test(body)) {
+      return body;
+    }
+  }
+  return null;
+}
+
 function extractPromptText(prompt) {
   if (typeof prompt === "string") return prompt;
   if (!Array.isArray(prompt)) return "";
@@ -802,13 +1173,18 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     { role: "system", content: sysContent },
     ...session.messages.filter((m) => m.role !== "system"),
   ];
-  const tools = attachTools ? CODING_TOOLS : undefined;
+  const tools = attachTools
+    ? findT3McpServer(session)
+      ? [...CODING_TOOLS, RENDER_HTML_TOOL]
+      : CODING_TOOLS
+    : undefined;
   const { messages: compactedMessages, maxTokens } = await compactMessagesToBudget(
     messagesWithSys,
     tools,
     session,
     signal,
   );
+  const requestedMode = resolveExecutionMode(session);
   const body = {
     model: session.model,
     messages: compactedMessages,
@@ -816,9 +1192,10 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     max_tokens: maxTokens,
     enable_thinking: session.thinking !== "off",
     reasoning_effort: session.thinking,
+    execution_mode: requestedMode,
   };
-  if (attachTools) {
-    body.tools = CODING_TOOLS;
+  if (tools) {
+    body.tools = tools;
   }
   const res = await fetch(`${DEFAULT_DAEMON_URL}/v1/chat/completions`, {
     method: "POST",
@@ -834,8 +1211,51 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
 
   let assistantText = "";
   let reasoningText = "";
+  let pendingContent = "";
+  let rawToolBuffer = "";
+  let bufferingRawTool = false;
+  const OPEN_TOOL_TAG = "<tool_call>";
   const toolMap = new Map();
   let finishReason = null;
+  let executionModeEffective = requestedMode;
+  let fallbackReason = null;
+  let confirmedTokensTotal = 0;
+
+  const flushSafeContent = (chunkText) => {
+    if (!chunkText) return;
+    if (bufferingRawTool) {
+      rawToolBuffer += chunkText;
+      return;
+    }
+    pendingContent += chunkText;
+    const openIdx = pendingContent.indexOf(OPEN_TOOL_TAG);
+    if (openIdx !== -1) {
+      const prefix = pendingContent.slice(0, openIdx);
+      if (prefix) {
+        assistantText += prefix;
+        sendText(sessionId, prefix);
+      }
+      rawToolBuffer += pendingContent.slice(openIdx);
+      pendingContent = "";
+      bufferingRawTool = true;
+      return;
+    }
+    let hold = 0;
+    const maxCheck = Math.min(OPEN_TOOL_TAG.length - 1, pendingContent.length);
+    for (let len = maxCheck; len > 0; len -= 1) {
+      if (pendingContent.endsWith(OPEN_TOOL_TAG.slice(0, len))) {
+        hold = len;
+        break;
+      }
+    }
+    const emitLen = pendingContent.length - hold;
+    if (emitLen > 0) {
+      const safe = pendingContent.slice(0, emitLen);
+      pendingContent = pendingContent.slice(emitLen);
+      assistantText += safe;
+      sendText(sessionId, safe);
+    }
+  };
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -865,6 +1285,22 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
             : chunk.error.message || JSON.stringify(chunk.error);
         throw new Error(`OxtaInfer daemon error: ${msg}`);
       }
+      if (chunk.oxta_delta && typeof chunk.oxta_delta === "object") {
+        if (typeof chunk.oxta_delta.confirmed_tokens_total === "number") {
+          confirmedTokensTotal = chunk.oxta_delta.confirmed_tokens_total;
+        }
+      }
+      if (chunk.oxta_stats && typeof chunk.oxta_stats === "object") {
+        if (typeof chunk.oxta_stats.execution_mode_effective === "string") {
+          executionModeEffective = chunk.oxta_stats.execution_mode_effective;
+        }
+        if (typeof chunk.oxta_stats.fallback_reason === "string") {
+          fallbackReason = chunk.oxta_stats.fallback_reason;
+        }
+        if (typeof chunk.oxta_stats.gen_tokens === "number") {
+          confirmedTokensTotal = chunk.oxta_stats.gen_tokens;
+        }
+      }
       const choice = chunk.choices?.[0];
       if (!choice) continue;
       const delta = choice.delta ?? {};
@@ -873,8 +1309,7 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
         sendThought(sessionId, delta.reasoning_content);
       }
       if (typeof delta.content === "string" && delta.content.length > 0) {
-        assistantText += delta.content;
-        sendText(sessionId, delta.content);
+        flushSafeContent(delta.content);
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
@@ -896,25 +1331,57 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     }
   }
 
-  const toolCalls = [...toolMap.entries()]
+  if (pendingContent.length > 0) {
+    if (bufferingRawTool) {
+      rawToolBuffer += pendingContent;
+    } else {
+      assistantText += pendingContent;
+      sendText(sessionId, pendingContent);
+    }
+    pendingContent = "";
+  }
+
+  let toolCalls = [...toolMap.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, tc]) => tc)
     .filter((tc) => tc.name.length > 0);
 
-  return { assistantText, reasoningText, toolCalls, finishReason };
+  if (toolCalls.length === 0 && rawToolBuffer.length > 0) {
+    const recovered = recoverMalformedToolCalls(rawToolBuffer);
+    if (recovered.length > 0) {
+      toolCalls = recovered;
+    } else {
+      assistantText += rawToolBuffer;
+      sendText(sessionId, rawToolBuffer);
+    }
+  }
+
+  const telemetry = {
+    executionModeRequested: requestedMode,
+    executionModeEffective,
+    fallbackReason,
+    confirmedTokensTotal,
+  };
+  session.lastTelemetry = telemetry;
+
+  return { assistantText, reasoningText, toolCalls, finishReason, telemetry };
 }
 
 function runAgent() {
   const sessions = new Map();
 
-  const openSession = (sessionId, cwd) => {
+  const openSession = (sessionId, cwd, mcpServers) => {
     const existing = sessions.get(sessionId);
-    if (existing) return existing;
+    if (existing) {
+      if (Array.isArray(mcpServers)) existing.mcpServers = mcpServers;
+      return existing;
+    }
     const s = {
       cwd: typeof cwd === "string" && cwd.trim().length > 0 ? cwd : process.cwd(),
       model: DEFAULT_MODEL_ID,
       thinking: "off",
       messages: [],
+      mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
       cancel: undefined,
     };
     sessions.set(sessionId, s);
@@ -939,6 +1406,7 @@ function runAgent() {
           protocolVersion: 1,
           agentCapabilities: {
             loadSession: true,
+            mcpCapabilities: { http: true },
             promptCapabilities: { image: false, audio: false, embeddedContext: true },
           },
           authMethods: [],
@@ -952,8 +1420,7 @@ function runAgent() {
       case "session/resume": {
         const sessionId =
           message.method === "session/new" ? NodeCrypto.randomUUID() : String(params.sessionId);
-        const session = openSession(sessionId, params.cwd);
-        triggerPrepareNonBlocking(session.model);
+        const session = openSession(sessionId, params.cwd, params.mcpServers);
         return {
           ...(message.method === "session/new" ? { sessionId } : {}),
           configOptions: modelConfigOptions(session),
@@ -1004,6 +1471,7 @@ function runAgent() {
           }
 
           const attachTools = shouldAttachTools(session, userText);
+          let renderedHtmlInTurn = false;
           for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
             if (controller.signal.aborted) return { stopReason: "cancelled" };
             const { assistantText, reasoningText, toolCalls } = await streamCompletion(
@@ -1019,6 +1487,17 @@ function runAgent() {
               if (finalText.trim().length === 0 && reasoningText.trim().length > 0) {
                 finalText = reasoningText.trim();
                 sendText(sessionId, finalText);
+              }
+              if (!renderedHtmlInTurn && findT3McpServer(session)) {
+                const fencedHtml = extractFencedHtmlDocument(finalText);
+                if (fencedHtml) {
+                  await emitInlineHtmlRender(
+                    sessionId,
+                    session,
+                    { html: fencedHtml, title: "Preview HTML" },
+                    controller.signal,
+                  ).catch(() => false);
+                }
               }
               session.messages.push({ role: "assistant", content: finalText });
               return { stopReason: "end_turn" };
@@ -1047,6 +1526,32 @@ function runAgent() {
               } catch {
                 parsedInput = { raw: tc.arguments };
               }
+              if (tc.name === "render_html") {
+                const html = String(parsedInput.html ?? "");
+                const title = String(parsedInput.title ?? "Preview HTML");
+                const rendered = await emitInlineHtmlRender(
+                  sessionId,
+                  session,
+                  { html, title },
+                  controller.signal,
+                ).catch(() => false);
+                if (rendered) renderedHtmlInTurn = true;
+                session.messages.push({
+                  role: "tool",
+                  tool_call_id: tc.acpId,
+                  name: tc.name,
+                  content: rendered
+                    ? `Preview HTML renderizado inline: ${title}`
+                    : "Preview HTML indisponível nesta sessão.",
+                });
+                continue;
+              }
+              let resolvedLocation;
+              if (typeof parsedInput.path === "string" && parsedInput.path.trim().length > 0) {
+                try {
+                  resolvedLocation = resolveWorkspacePath(session.cwd, parsedInput.path);
+                } catch {}
+              }
               const title = parsedInput.path
                 ? `${tc.name} ${parsedInput.path}`
                 : parsedInput.command
@@ -1059,6 +1564,7 @@ function runAgent() {
                 kind: toolKind(tc.name),
                 status: "in_progress",
                 rawInput: parsedInput,
+                ...(resolvedLocation ? { locations: [{ path: resolvedLocation }] } : {}),
               });
               const result = await executeTool(
                 session.cwd,
@@ -1066,12 +1572,25 @@ function runAgent() {
                 tc.arguments,
                 controller.signal,
               );
+              const updateContent = result.diff
+                ? [result.diff, { type: "content", content: { type: "text", text: result.output } }]
+                : [{ type: "content", content: { type: "text", text: result.output } }];
               sendUpdate(sessionId, {
                 sessionUpdate: "tool_call_update",
                 toolCallId: tc.acpId,
                 status: result.ok ? "completed" : "failed",
-                content: [{ type: "content", content: { type: "text", text: result.output } }],
+                content: updateContent,
+                ...(result.locationPath ? { locations: [{ path: result.locationPath }] } : {}),
               });
+              if (result.ok && result.htmlPreview && findT3McpServer(session)) {
+                const rendered = await emitInlineHtmlRender(
+                  sessionId,
+                  session,
+                  result.htmlPreview,
+                  controller.signal,
+                ).catch(() => false);
+                if (rendered) renderedHtmlInTurn = true;
+              }
               session.messages.push({
                 role: "tool",
                 tool_call_id: tc.acpId,

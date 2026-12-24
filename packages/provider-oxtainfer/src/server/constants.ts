@@ -69,7 +69,7 @@ export const OxtaInferProviderCapabilities = {
   },
   tools: {
     ...AcpProviderCapabilities.tools,
-    supportsMcpTools: false,
+    supportsMcpTools: true,
   },
   subagents: {
     ...AcpProviderCapabilities.subagents,
