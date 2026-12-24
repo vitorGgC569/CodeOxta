@@ -555,36 +555,80 @@ async function ensureDaemonRunning() {
   return ensureDaemonPromise;
 }
 
-function triggerPrepareNonBlocking(model) {
+function buildPreparePayload(sessionOrModel) {
+  if (typeof sessionOrModel === "string") {
+    return { model: sessionOrModel, execution_mode: resolveExecutionMode(null) };
+  }
+  const session = sessionOrModel ?? {};
+  const payload = {
+    model: session.model,
+    execution_mode: resolveExecutionMode(session),
+  };
+  if (typeof session.maxCtx === "number" && session.maxCtx > 0) {
+    payload.max_ctx = session.maxCtx;
+  }
+  return payload;
+}
+
+function statusMatchesSessionProfile(status, sessionOrModel) {
+  if (!status || status.phase !== "ready") return false;
+  const model = typeof sessionOrModel === "string" ? sessionOrModel : sessionOrModel?.model;
+  if (status.active_model !== model) return false;
+  const session = typeof sessionOrModel === "string" ? null : sessionOrModel;
+  const requestedMode = resolveExecutionMode(session);
+  if (typeof status.spec_snaps === "number") {
+    if (requestedMode === "accelerated" && status.spec_snaps <= 0) return false;
+    if (requestedMode !== "accelerated" && status.spec_snaps > 0) return false;
+  }
+  if (
+    typeof session?.maxCtx === "number" &&
+    session.maxCtx > 0 &&
+    typeof status.max_ctx === "number"
+  ) {
+    if (status.max_ctx !== session.maxCtx) return false;
+  }
+  return true;
+}
+
+function triggerPrepareNonBlocking(sessionOrModel) {
+  const payload = buildPreparePayload(sessionOrModel);
   ensureDaemonRunning()
     .then((st) => {
       if (
-        st &&
-        st.active_model === model &&
-        (st.phase === "ready" || st.phase === "loading" || st.phase === "downloading")
+        statusMatchesSessionProfile(st, sessionOrModel) ||
+        (st &&
+          st.active_model === payload.model &&
+          (st.phase === "loading" || st.phase === "downloading"))
       ) {
         return;
       }
       return fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model }),
+        body: JSON.stringify(payload),
       });
     })
     .catch(() => {});
 }
 
-async function waitUntilModelReady(sessionId, model, signal) {
+async function waitUntilModelReady(sessionId, modelOrSession, signal) {
+  const session = typeof modelOrSession === "string" ? { model: modelOrSession } : modelOrSession;
+  const model = session.model;
+  const preparePayload = buildPreparePayload(session);
   let st = await ensureDaemonRunning();
-  if (st.phase === "ready" && st.active_model === model) {
+  if (statusMatchesSessionProfile(st, session)) {
+    if (typeof st.profile_id === "number") session.activeProfileId = st.profile_id;
     return st;
   }
   const label = CATALOG.find((m) => m.id === model)?.name ?? model;
-  if (st.active_model !== model || (st.phase !== "downloading" && st.phase !== "loading")) {
+  if (
+    !statusMatchesSessionProfile(st, session) &&
+    (st.active_model !== model || (st.phase !== "downloading" && st.phase !== "loading"))
+  ) {
     await fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model }),
+      body: JSON.stringify(preparePayload),
       signal,
     }).catch(() => {});
   }
@@ -594,7 +638,8 @@ async function waitUntilModelReady(sessionId, model, signal) {
   while (!signal.aborted) {
     st = await fetchStatus(signal);
     if (st) {
-      if (st.phase === "ready" && st.active_model === model) {
+      if (statusMatchesSessionProfile(st, session)) {
+        if (typeof st.profile_id === "number") session.activeProfileId = st.profile_id;
         const vram =
           typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
         sendThought(sessionId, `Modelo pronto: ${label} (${vram} MiB VRAM)\n`);
@@ -603,12 +648,16 @@ async function waitUntilModelReady(sessionId, model, signal) {
       if (st.phase === "error" && st.active_model === model) {
         throw new Error(st.message || `Erro preparando modelo ${model}`);
       }
-      // If daemon finished preparing a different model, trigger prepare for our requested model.
-      if (st.active_model !== model && st.phase !== "downloading" && st.phase !== "loading") {
+      // If daemon finished preparing a different model/profile, trigger prepare for our requested profile.
+      if (
+        !statusMatchesSessionProfile(st, session) &&
+        st.phase !== "downloading" &&
+        st.phase !== "loading"
+      ) {
         await fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model }),
+          body: JSON.stringify(preparePayload),
           signal,
         }).catch(() => {});
       }
