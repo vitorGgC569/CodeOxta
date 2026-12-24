@@ -315,12 +315,33 @@ async function executeTool(cwd, name, rawArgs, signal) {
         return { ok: true, output: truncate(content), locationPath: full };
       }
       case "write_file": {
-        const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        if (typeof args.path !== "string" || args.path.trim().length === 0) {
+          return {
+            ok: false,
+            output: "Parâmetro obrigatório ausente ou inválido em write_file: path",
+          };
+        }
+        if (typeof args.content !== "string") {
+          return {
+            ok: false,
+            output: "Parâmetro obrigatório ausente ou inválido em write_file: content",
+          };
+        }
+        const full = resolveWorkspacePath(cwd, args.path);
         const rel = NodePath.relative(cwd, full).replaceAll("\\", "/");
         const oldText = NodeFS.existsSync(full) ? NodeFS.readFileSync(full, "utf8") : undefined;
-        const newText = String(args.content ?? "");
+        const newText = args.content;
         NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
-        NodeFS.writeFileSync(full, newText, "utf8");
+        const tmp = `${full}.oxta-tmp-${process.pid}-${NodeCrypto.randomUUID().slice(0, 8)}`;
+        try {
+          NodeFS.writeFileSync(tmp, newText, "utf8");
+          NodeFS.renameSync(tmp, full);
+        } catch (err) {
+          try {
+            if (NodeFS.existsSync(tmp)) NodeFS.unlinkSync(tmp);
+          } catch {}
+          throw err;
+        }
         return {
           ok: true,
           output: `Arquivo salvo: ${rel}`,
@@ -335,17 +356,44 @@ async function executeTool(cwd, name, rawArgs, signal) {
         };
       }
       case "edit_file": {
-        const full = resolveWorkspacePath(cwd, String(args.path ?? ""));
+        if (typeof args.path !== "string" || args.path.trim().length === 0) {
+          return {
+            ok: false,
+            output: "Parâmetro obrigatório ausente ou inválido em edit_file: path",
+          };
+        }
+        if (typeof args.target !== "string" || args.target.length === 0) {
+          return {
+            ok: false,
+            output: "Parâmetro obrigatório ausente ou inválido em edit_file: target",
+          };
+        }
+        if (typeof args.replacement !== "string") {
+          return {
+            ok: false,
+            output: "Parâmetro obrigatório ausente ou inválido em edit_file: replacement",
+          };
+        }
+        const full = resolveWorkspacePath(cwd, args.path);
         const rel = NodePath.relative(cwd, full).replaceAll("\\", "/");
-        const target = String(args.target ?? "");
-        const replacement = String(args.replacement ?? "");
+        const target = args.target;
+        const replacement = args.replacement;
         const current = NodeFS.readFileSync(full, "utf8");
         const idx = current.indexOf(target);
         if (idx === -1) {
           return { ok: false, output: `Trecho alvo não encontrado em ${args.path}` };
         }
         const updated = current.slice(0, idx) + replacement + current.slice(idx + target.length);
-        NodeFS.writeFileSync(full, updated, "utf8");
+        const tmp = `${full}.oxta-tmp-${process.pid}-${NodeCrypto.randomUUID().slice(0, 8)}`;
+        try {
+          NodeFS.writeFileSync(tmp, updated, "utf8");
+          NodeFS.renameSync(tmp, full);
+        } catch (err) {
+          try {
+            if (NodeFS.existsSync(tmp)) NodeFS.unlinkSync(tmp);
+          } catch {}
+          throw err;
+        }
         return {
           ok: true,
           output: `Arquivo editado: ${rel}`,
@@ -576,9 +624,18 @@ function statusMatchesSessionProfile(status, sessionOrModel) {
   if (status.active_model !== model) return false;
   const session = typeof sessionOrModel === "string" ? null : sessionOrModel;
   const requestedMode = resolveExecutionMode(session);
-  if (typeof status.spec_snaps === "number") {
-    if (requestedMode === "accelerated" && status.spec_snaps <= 0) return false;
-    if (requestedMode !== "accelerated" && status.spec_snaps > 0) return false;
+  // Dense Universal models (is_moe === false) run PLD without recurrent spec_snaps.
+  const isMoE = typeof status.is_moe === "boolean" ? status.is_moe : true;
+  if (isMoE && requestedMode === "accelerated") {
+    if (status.spec_capable === false) {
+      // Non-Wave32 or explicitly non-spec-capable adapter: accept ready cleanly without reloading loop.
+    } else if (typeof status.fallback_reason === "string" && status.fallback_reason.length > 0) {
+      // Daemon explicitly reported fallback reason; accept ready cleanly.
+    } else if (typeof status.spec_snaps === "number" && status.spec_snaps <= 0) {
+      return false;
+    }
+  } else if (isMoE && typeof status.spec_snaps === "number" && status.spec_snaps > 0) {
+    return false;
   }
   if (
     typeof session?.maxCtx === "number" &&
@@ -635,6 +692,7 @@ async function waitUntilModelReady(sessionId, modelOrSession, signal) {
 
   let lastPhase = "";
   let lastPctBucket = -1;
+  let prepareRetries = 0;
   while (!signal.aborted) {
     st = await fetchStatus(signal);
     if (st) {
@@ -648,12 +706,18 @@ async function waitUntilModelReady(sessionId, modelOrSession, signal) {
       if (st.phase === "error" && st.active_model === model) {
         throw new Error(st.message || `Erro preparando modelo ${model}`);
       }
-      // If daemon finished preparing a different model/profile, trigger prepare for our requested profile.
+      // Bound prepare retries to avoid infinite reload loops when hardware cannot satisfy accelerated mode.
       if (
         !statusMatchesSessionProfile(st, session) &&
         st.phase !== "downloading" &&
         st.phase !== "loading"
       ) {
+        if (st.phase === "ready" && st.active_model === model && prepareRetries >= 1) {
+          if (typeof st.profile_id === "number") session.activeProfileId = st.profile_id;
+          sendThought(sessionId, `Modelo pronto em modo compatível: ${label}\n`);
+          return st;
+        }
+        prepareRetries += 1;
         await fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -704,6 +768,9 @@ async function fetchContextBudget(messages, tools, session, reserveOutputTokens,
         enable_thinking: session.thinking !== "off",
         reasoning_effort: session.thinking,
         reserve_output_tokens: reserveOutputTokens,
+        ...(typeof session.activeProfileId === "number" && session.activeProfileId > 0
+          ? { expected_profile_id: session.activeProfileId }
+          : {}),
       }),
     });
     if (res.ok) {
@@ -734,7 +801,7 @@ function estimateTokensFallback(messages, tools) {
 function dropOldestTurnPreservingToolPairs(rest) {
   if (rest.length <= 1) return false;
   const first = rest.shift();
-  // Keep assistant tool_calls paired with subsequent tool responses.
+  // Always drop any tool responses belonging to a removed assistant tool_calls turn.
   if (
     first &&
     first.role === "assistant" &&
@@ -745,7 +812,14 @@ function dropOldestTurnPreservingToolPairs(rest) {
       rest.shift();
     }
   }
-  while (rest.length > 1 && rest[0].role === "tool") {
+  // Never leave orphaned tool results or an orphaned assistant tool_calls turn at index 0.
+  while (
+    rest.length > 1 &&
+    (rest[0].role === "tool" ||
+      (rest[0].role === "assistant" &&
+        Array.isArray(rest[0].tool_calls) &&
+        rest[0].tool_calls.length > 0))
+  ) {
     rest.shift();
   }
   return true;
@@ -1067,127 +1141,6 @@ async function emitInlineHtmlRender(sessionId, session, { html, title }, signal)
   return res.ok && !res.isError;
 }
 
-function unescapeJsonishString(raw) {
-  return String(raw)
-    .replace(/\\r\\n/g, "\n")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\r")
-    .replace(/\\t/g, "\t")
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, "\\");
-}
-
-function extractSimpleJsonField(raw, fieldName) {
-  const re = new RegExp(`"${fieldName}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`);
-  const match = re.exec(raw);
-  return match ? unescapeJsonishString(match[1]) : undefined;
-}
-
-function extractTrailingJsonField(raw, fieldName, nextFieldName) {
-  const keyRe = new RegExp(`"${fieldName}"\\s*:\\s*"`);
-  const keyMatch = keyRe.exec(raw);
-  if (!keyMatch) return undefined;
-  const start = keyMatch.index + keyMatch[0].length;
-  let body = raw.slice(start);
-  if (nextFieldName) {
-    const nextRe = new RegExp(`"\\s*,\\s*"${nextFieldName}"\\s*:`);
-    const nextMatch = nextRe.exec(body);
-    if (nextMatch) {
-      return unescapeJsonishString(body.slice(0, nextMatch.index));
-    }
-  }
-  body = body.replace(/\s*<\/tool_call>\s*$/i, "");
-  body = body.replace(/"\s*}\s*}\s*$/, "");
-  body = body.replace(/"\s*}\s*$/, "");
-  body = body.replace(/"\s*$/, "");
-  return unescapeJsonishString(body);
-}
-
-function recoverMalformedToolCalls(rawText) {
-  const calls = [];
-  const openTag = "<tool_call>";
-  const closeTag = "</tool_call>";
-  let cursor = 0;
-  let seq = 0;
-
-  while (cursor < rawText.length) {
-    const openIdx = rawText.indexOf(openTag, cursor);
-    if (openIdx === -1) break;
-    const afterOpen = openIdx + openTag.length;
-    const closeIdx = rawText.indexOf(closeTag, afterOpen);
-    const blockEnd = closeIdx === -1 ? rawText.length : closeIdx;
-    const payload = rawText.slice(afterOpen, blockEnd).trim();
-    cursor = closeIdx === -1 ? rawText.length : closeIdx + closeTag.length;
-    if (!payload) continue;
-
-    // 1. Strict JSON attempt first.
-    try {
-      const parsed = JSON.parse(payload);
-      if (parsed && typeof parsed.name === "string" && parsed.name.trim().length > 0) {
-        seq += 1;
-        const args = parsed.arguments ?? parsed.parameters ?? {};
-        calls.push({
-          id: `call_oxta_rec_${seq}`,
-          name: parsed.name.trim(),
-          arguments: typeof args === "string" ? args : JSON.stringify(args),
-        });
-        continue;
-      }
-    } catch {}
-
-    // 2. Resilient extraction for malformed/unescaped HTML or truncated <tool_call>.
-    const nameMatch = /"name"\s*:\s*"([a-zA-Z0-9_.-]+)"/.exec(payload);
-    if (!nameMatch) continue;
-    const toolName = nameMatch[1];
-    let recoveredArgs = null;
-    if (toolName === "write_file") {
-      const filePath = extractSimpleJsonField(payload, "path");
-      const content = extractTrailingJsonField(payload, "content", null);
-      if (filePath && content !== undefined) {
-        recoveredArgs = { path: filePath, content };
-      }
-    } else if (toolName === "render_html") {
-      const title = extractSimpleJsonField(payload, "title") ?? "Preview HTML";
-      const html = extractTrailingJsonField(payload, "html", null);
-      if (html !== undefined) {
-        recoveredArgs = { title, html };
-      }
-    } else if (toolName === "edit_file") {
-      const filePath = extractSimpleJsonField(payload, "path");
-      const target = extractTrailingJsonField(payload, "target", "replacement");
-      const replacement = extractTrailingJsonField(payload, "replacement", null);
-      if (filePath && target !== undefined && replacement !== undefined) {
-        recoveredArgs = { path: filePath, target, replacement };
-      }
-    } else if (toolName === "read_file") {
-      const filePath = extractSimpleJsonField(payload, "path");
-      if (filePath) recoveredArgs = { path: filePath };
-    } else if (toolName === "list_files") {
-      const dirPath = extractSimpleJsonField(payload, "path") ?? ".";
-      recoveredArgs = { path: dirPath };
-    } else if (toolName === "grep") {
-      const pattern = extractSimpleJsonField(payload, "pattern");
-      const dirPath = extractSimpleJsonField(payload, "path");
-      if (pattern) {
-        recoveredArgs = dirPath ? { pattern, path: dirPath } : { pattern };
-      }
-    } else if (toolName === "run_command") {
-      const command = extractTrailingJsonField(payload, "command", null);
-      if (command) recoveredArgs = { command };
-    }
-
-    if (recoveredArgs) {
-      seq += 1;
-      calls.push({
-        id: `call_oxta_rec_${seq}`,
-        name: toolName,
-        arguments: JSON.stringify(recoveredArgs),
-      });
-    }
-  }
-  return calls;
-}
-
 function extractFencedHtmlDocument(text) {
   const re = /```(?:html|htm)?\s*\r?\n([\s\S]*?)```/gi;
   let match;
@@ -1242,6 +1195,9 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     enable_thinking: session.thinking !== "off",
     reasoning_effort: session.thinking,
     execution_mode: requestedMode,
+    ...(typeof session.activeProfileId === "number" && session.activeProfileId > 0
+      ? { expected_profile_id: session.activeProfileId }
+      : {}),
   };
   if (tools) {
     body.tools = tools;
@@ -1266,6 +1222,8 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   const OPEN_TOOL_TAG = "<tool_call>";
   const toolMap = new Map();
   let finishReason = null;
+  let sawDone = false;
+  let lastToolProgressAt = 0;
   let executionModeEffective = requestedMode;
   let fallbackReason = null;
   let confirmedTokensTotal = 0;
@@ -1320,7 +1278,10 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
       buffer = buffer.slice(nl + 1);
       if (!rawLine.startsWith("data:")) continue;
       const dataStr = rawLine.slice(5).trim();
-      if (dataStr === "[DONE]") continue;
+      if (dataStr === "[DONE]") {
+        sawDone = true;
+        continue;
+      }
       let chunk;
       try {
         chunk = JSON.parse(dataStr);
@@ -1337,6 +1298,22 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
       if (chunk.oxta_delta && typeof chunk.oxta_delta === "object") {
         if (typeof chunk.oxta_delta.confirmed_tokens_total === "number") {
           confirmedTokensTotal = chunk.oxta_delta.confirmed_tokens_total;
+        }
+        if (chunk.oxta_delta.phase === "tool_call") {
+          const now = Date.now();
+          if (now - lastToolProgressAt >= 1000) {
+            lastToolProgressAt = now;
+            const toolName =
+              typeof chunk.oxta_delta.tool_name === "string" && chunk.oxta_delta.tool_name.trim()
+                ? chunk.oxta_delta.tool_name.trim()
+                : "ferramenta";
+            const bytes =
+              typeof chunk.oxta_delta.tool_bytes_buffered === "number"
+                ? chunk.oxta_delta.tool_bytes_buffered
+                : 0;
+            const kb = (bytes / 1024).toFixed(1);
+            sendThought(sessionId, `Preparando ${toolName} (${kb} KB)...\n`);
+          }
         }
       }
       if (chunk.oxta_stats && typeof chunk.oxta_stats === "object") {
@@ -1395,14 +1372,23 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     .map(([, tc]) => tc)
     .filter((tc) => tc.name.length > 0);
 
-  if (toolCalls.length === 0 && rawToolBuffer.length > 0) {
-    const recovered = recoverMalformedToolCalls(rawToolBuffer);
-    if (recovered.length > 0) {
-      toolCalls = recovered;
-    } else {
-      assistantText += rawToolBuffer;
-      sendText(sessionId, rawToolBuffer);
-    }
+  // Strict transactional contract: ONLY execute tool calls when SSE completed cleanly
+  // with `[DONE]` AND `finish_reason === "tool_calls"`. Never recover/execute raw truncated text.
+  if (toolCalls.length > 0 && (!sawDone || finishReason !== "tool_calls")) {
+    const warn =
+      "\n\n[OxtaInfer] Chamada de ferramenta descartada porque a resposta não encerrou com segurança (finish_reason=" +
+      String(finishReason ?? "none") +
+      ", done=" +
+      String(sawDone) +
+      ").";
+    assistantText += warn;
+    sendText(sessionId, warn);
+    toolCalls = [];
+  } else if (toolCalls.length === 0 && rawToolBuffer.length > 0) {
+    const warn =
+      "\n\n[OxtaInfer] Chamada de ferramenta incompleta ou truncada foi bloqueada e não será executada.";
+    assistantText += warn;
+    sendText(sessionId, warn);
   }
 
   const telemetry = {
@@ -1410,10 +1396,11 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     executionModeEffective,
     fallbackReason,
     confirmedTokensTotal,
+    sawDone,
   };
   session.lastTelemetry = telemetry;
 
-  return { assistantText, reasoningText, toolCalls, finishReason, telemetry };
+  return { assistantText, reasoningText, toolCalls, finishReason, sawDone, telemetry };
 }
 
 function runAgent() {
@@ -1444,7 +1431,7 @@ function runAgent() {
       throw Object.assign(new Error(`Modelo OxtaInfer desconhecido: ${next}`), { code: -32602 });
     }
     session.model = next;
-    triggerPrepareNonBlocking(next);
+    triggerPrepareNonBlocking(session);
   };
 
   const handleRequest = async (message) => {
@@ -1514,7 +1501,7 @@ function runAgent() {
         session.cancel = () => controller.abort();
         session.messages.push({ role: "user", content: userText });
         try {
-          const ready = await waitUntilModelReady(sessionId, session.model, controller.signal);
+          const ready = await waitUntilModelReady(sessionId, session, controller.signal);
           if (!ready || controller.signal.aborted) {
             return { stopReason: "cancelled" };
           }
