@@ -16,6 +16,8 @@ const DEFAULT_DAEMON_URL = (process.env.OXTAINFER_DAEMON_URL || "http://127.0.0.
   "",
 );
 const DEFAULT_MODEL_ID = "qwen4-35b-a3b";
+// Keep daemon cache keys opaque and local to this ACP process.
+const cacheOwner = NodeCrypto.randomUUID();
 const MAX_TOOL_ITERATIONS = 12;
 const MAX_TOOL_OUTPUT_CHARS = 16_000;
 
@@ -1267,6 +1269,7 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   const body = {
     model: session.model,
     messages: compactedMessages,
+    ...(session.model === "oxta-compact" ? { session_id: session.cacheId, session_gen: 1 } : {}),
     stream: true,
     max_tokens: maxTokens,
     enable_thinking: session.thinking !== "off",
@@ -1281,7 +1284,10 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   }
   const res = await fetch(`${DEFAULT_DAEMON_URL}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(session.model === "oxta-compact" ? { "X-Oxta-Owner": cacheOwner } : {}),
+    },
     signal,
     body: JSON.stringify(body),
   });
@@ -1490,6 +1496,7 @@ function runAgent() {
       return existing;
     }
     const s = {
+      cacheId: NodeCrypto.randomUUID(),
       cwd: typeof cwd === "string" && cwd.trim().length > 0 ? cwd : process.cwd(),
       model: DEFAULT_MODEL_ID,
       thinking: "off",
@@ -1742,6 +1749,14 @@ function runAgent() {
         const session = sessions.get(sessionId);
         session?.cancel?.();
         sessions.delete(sessionId);
+        if (session?.model === "oxta-compact") {
+          await fetch(`${DEFAULT_DAEMON_URL}/api/sessions/clear`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "X-Oxta-Owner": cacheOwner },
+            body: JSON.stringify({ session_id: session.cacheId }),
+            signal: AbortSignal.timeout(1500),
+          }).catch(() => undefined);
+        }
         return {};
       }
       default:
