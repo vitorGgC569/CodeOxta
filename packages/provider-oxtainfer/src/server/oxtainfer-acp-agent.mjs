@@ -142,6 +142,8 @@ const RENDER_HTML_TOOL = {
   },
 };
 
+const SYSTEM_PROMPT_COMPACT = "Você é o CodeOxta. Responda de forma curta e direta.";
+
 const SYSTEM_PROMPT_BASE =
   "Você é o CodeOxta, assistente de programação local (OxtaInfer). Responda de forma clara, direta e em português quando o usuário falar em português.";
 
@@ -176,6 +178,7 @@ function isScratchWorkspace(cwd) {
 }
 
 function shouldAttachTools(session, userText) {
+  if (session.model === "oxta-compact") return false;
   const text = String(userText || "").trim();
   if (!text || GREETING_RE.test(text)) return false;
   if (EXPLICIT_TOOL_INTENT_RE.test(text)) return true;
@@ -852,11 +855,14 @@ async function compactMessagesToBudget(messages, tools, session, signal) {
   const status = await fetchStatus(signal);
   const daemonMaxCtx =
     typeof status?.max_ctx === "number" && status.max_ctx >= 1024 ? status.max_ctx : 4096;
-  const maxOutputCap =
-    session.thinking === "off"
-      ? Math.min(8192, Math.max(2048, Math.floor(daemonMaxCtx * 0.5)))
-      : Math.min(12288, Math.max(3072, Math.floor(daemonMaxCtx * 0.5)));
-  const reserveOutput = Math.min(maxOutputCap, Math.max(1024, Math.floor(daemonMaxCtx * 0.25)));
+  const maxOutputCap = Math.max(
+    256,
+    Math.min(session.thinking === "off" ? 8192 : 12288, Math.floor(daemonMaxCtx * 0.65)),
+  );
+  const reserveOutput = Math.min(
+    maxOutputCap,
+    Math.max(128, Math.min(1024, Math.floor(daemonMaxCtx * 0.25))),
+  );
 
   const measure = async (candidate) => {
     const real = await fetchContextBudget(candidate, tools, session, reserveOutput, signal);
@@ -1154,24 +1160,94 @@ function extractFencedHtmlDocument(text) {
   return null;
 }
 
-function extractPromptText(prompt) {
-  if (typeof prompt === "string") return prompt;
-  if (!Array.isArray(prompt)) return "";
-  return prompt
-    .map((block) => {
-      if (typeof block === "string") return block;
-      if (block && typeof block === "object") {
-        if (typeof block.text === "string") return block.text;
-        if (block.resource && typeof block.resource.text === "string") return block.resource.text;
+const HOST_REQUEST_OPEN = "<user_request>\n";
+const HOST_REQUEST_CLOSE = "\n</user_request>\n\n<t3_code_instructions>\n";
+const HOST_INSTRUCTIONS_CLOSE = "\n</t3_code_instructions>";
+const HOST_INSTRUCTIONS_FIRST_RE =
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+const HOST_RUNTIME_START = "<runtime_info>In case you're asked: you are running in T3 Code";
+
+function skipHostSection(text, open, close) {
+  if (!text.startsWith(open)) return text;
+  const end = text.indexOf(close, open.length);
+  return end === -1 ? null : text.slice(end + close.length).trimStart();
+}
+
+function isHostRuntimeBlock(text) {
+  if (!text.startsWith(HOST_RUNTIME_START)) return false;
+  const infoEnd = text.indexOf("</runtime_info>");
+  if (infoEnd === -1 || /[\r\n]/.test(text.slice(0, infoEnd))) return false;
+  let rest = skipHostSection(
+    text.slice(infoEnd + "</runtime_info>".length).trimStart(),
+    "<pull_request_linking>",
+    "</pull_request_linking>",
+  );
+  if (rest === null) return false;
+  const wsStart = rest.indexOf("<workspace_folders>");
+  if (wsStart !== -1) {
+    const beforeWs = rest.slice(0, wsStart);
+    if (beforeWs.split(/\r?\n/).length <= 3) {
+      rest = skipHostSection(rest.slice(wsStart), "<workspace_folders>", "</workspace_folders>");
+      if (rest === null) return false;
+    }
+  }
+  return rest.trim() === "";
+}
+
+function stripHostInstructionEnvelope(rawText) {
+  const text = String(rawText || "");
+  if (text.startsWith(HOST_REQUEST_OPEN)) {
+    const end = text.lastIndexOf(HOST_REQUEST_CLOSE);
+    if (end >= HOST_REQUEST_OPEN.length) {
+      const block = text.slice(end + HOST_REQUEST_CLOSE.length);
+      const blockEnd = block.indexOf(HOST_INSTRUCTIONS_CLOSE);
+      if (blockEnd !== -1) {
+        const rest = block.slice(blockEnd + HOST_INSTRUCTIONS_CLOSE.length).trimStart();
+        if (rest === "" || isHostRuntimeBlock(rest)) {
+          return text.slice(HOST_REQUEST_OPEN.length, end);
+        }
       }
-      return "";
-    })
-    .filter(Boolean)
-    .join("\n");
+    }
+  }
+  const instFirst = HOST_INSTRUCTIONS_FIRST_RE.exec(text);
+  if (instFirst) {
+    return instFirst[1] ?? instFirst[2] ?? "";
+  }
+  const rtStart = text.lastIndexOf(HOST_RUNTIME_START);
+  if (rtStart !== -1 && isHostRuntimeBlock(text.slice(rtStart))) {
+    return text.slice(0, rtStart).replace(/(?:^\s+|\r?\n)$/, "");
+  }
+  return text;
+}
+
+function extractPromptText(prompt) {
+  const joined =
+    typeof prompt === "string"
+      ? prompt
+      : Array.isArray(prompt)
+        ? prompt
+            .map((block) => {
+              if (typeof block === "string") return block;
+              if (block && typeof block === "object") {
+                if (typeof block.text === "string") return block.text;
+                if (block.resource && typeof block.resource.text === "string")
+                  return block.resource.text;
+              }
+              return "";
+            })
+            .filter(Boolean)
+            .join("\n")
+        : "";
+  return stripHostInstructionEnvelope(joined);
 }
 
 async function streamCompletion(sessionId, session, attachTools, signal) {
-  const sysContent = attachTools ? SYSTEM_PROMPT_WITH_TOOLS : SYSTEM_PROMPT_BASE;
+  const sysContent =
+    session.model === "oxta-compact"
+      ? SYSTEM_PROMPT_COMPACT
+      : attachTools
+        ? SYSTEM_PROMPT_WITH_TOOLS
+        : SYSTEM_PROMPT_BASE;
   const messagesWithSys = [
     { role: "system", content: sysContent },
     ...session.messages.filter((m) => m.role !== "system"),
@@ -1506,24 +1582,32 @@ function runAgent() {
         const userText = extractPromptText(params.prompt);
         const controller = new AbortController();
         session.cancel = () => controller.abort();
+        const prevMessageCount = session.messages.length;
         session.messages.push({ role: "user", content: userText });
         try {
           const ready = await waitUntilModelReady(sessionId, session, controller.signal);
           if (!ready || controller.signal.aborted) {
+            session.messages.length = prevMessageCount;
             return { stopReason: "cancelled" };
           }
 
           const attachTools = shouldAttachTools(session, userText);
           let renderedHtmlInTurn = false;
           for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
-            if (controller.signal.aborted) return { stopReason: "cancelled" };
+            if (controller.signal.aborted) {
+              session.messages.length = prevMessageCount;
+              return { stopReason: "cancelled" };
+            }
             const { assistantText, reasoningText, toolCalls } = await streamCompletion(
               sessionId,
               session,
               attachTools,
               controller.signal,
             );
-            if (controller.signal.aborted) return { stopReason: "cancelled" };
+            if (controller.signal.aborted) {
+              session.messages.length = prevMessageCount;
+              return { stopReason: "cancelled" };
+            }
 
             if (toolCalls.length === 0) {
               let finalText = assistantText;
@@ -1644,6 +1728,7 @@ function runAgent() {
           }
           return { stopReason: "max_turn_requests" };
         } catch (err) {
+          session.messages.length = prevMessageCount;
           if (controller.signal.aborted || err?.name === "AbortError") {
             return { stopReason: "cancelled" };
           }
