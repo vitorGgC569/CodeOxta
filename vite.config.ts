@@ -403,6 +403,8 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
+      // Signed OxtaInfer manifest bytes must never be reformatted.
+      "bin/oxtainfer.json",
       ".alchemy",
       "dist",
       "dist-electron",

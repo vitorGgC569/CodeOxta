@@ -19,26 +19,32 @@ export interface OxtaCatalogEntry {
 export const OXTAINFER_DEFAULT_CATALOG: ReadonlyArray<OxtaCatalogEntry> = [
   {
     id: "qwen4-35b-a3b",
-    label: "Qwen4-35B-A3B (Padrão · OxtaInfer)",
-    description: "MoE 35B ativo 3B · UD-IQ3_XXS",
+    label: "OXTA Native · Qwen4-35B-A3B ⭐",
+    description: "Inteligência principal · 26,77 GiB (OxtaPack C2.1 automático)",
     isDefault: true,
   },
   {
+    id: "oxta-reasoning",
+    label: "OXTA Reasoning · Qwen4-35B-A3B",
+    description: "Raciocínio complexo · mesmos pesos do Native (sem download extra)",
+    isDefault: false,
+  },
+  {
     id: "qwen3-4b",
-    label: "Qwen3-4B (Compacto)",
-    description: "Denso 4B Q4_K_M · arquivo local (2,33 GiB)",
+    label: "OXTA Standard · Qwen3-4B",
+    description: "Conversação e código cotidiano · 2,33 GiB (100% VRAM)",
     isDefault: false,
   },
   {
-    id: "qwen3-8b",
-    label: "Qwen3-8B (Rápido · Denso IQ3_XXS)",
-    description: "Denso 8B compacto · ótimo equilíbrio qualidade/velocidade",
+    id: "oxta-compact",
+    label: "OXTA Compact · Folded",
+    description: "Respostas rápidas e tarefas simples · 1,14 GiB",
     isDefault: false,
   },
   {
-    id: "muse-glimmer-1.5-30b",
-    label: "Muse-Glimmer-1.5-30B (Denso)",
-    description: "Denso 30B SWA+NoPE · motor Universal v3",
+    id: "qwen4-35b-gguf",
+    label: "Compatibilidade · Qwen4-35B GGUF",
+    description: "Alternativa conservadora · 26,76 GiB (A32 Exact)",
     isDefault: false,
   },
 ];

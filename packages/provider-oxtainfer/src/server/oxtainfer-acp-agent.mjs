@@ -20,10 +20,11 @@ const MAX_TOOL_ITERATIONS = 12;
 const MAX_TOOL_OUTPUT_CHARS = 16_000;
 
 const CATALOG = [
-  { id: "qwen4-35b-a3b", name: "Qwen4-35B-A3B (Padrão · OxtaInfer)" },
-  { id: "qwen3-4b", name: "Qwen3-4B (Ultra-Rápido 100% VRAM)" },
-  { id: "qwen3-8b", name: "Qwen3-8B (Rápido · Denso IQ3_XXS)" },
-  { id: "muse-glimmer-1.5-30b", name: "Muse-Glimmer-1.5-30B (Denso)" },
+  { id: "qwen4-35b-a3b", name: "OXTA Native · Qwen4-35B-A3B ⭐" },
+  { id: "oxta-reasoning", name: "OXTA Reasoning · Qwen4-35B-A3B" },
+  { id: "qwen3-4b", name: "OXTA Standard · Qwen3-4B" },
+  { id: "oxta-compact", name: "OXTA Compact · Folded" },
+  { id: "qwen4-35b-gguf", name: "Compatibilidade · Qwen4-35B GGUF" },
 ];
 
 const THINKING_OPTIONS = [
@@ -1483,6 +1484,12 @@ function runAgent() {
         const configId = String(params.configId ?? params.id ?? "");
         if (configId === "model") {
           applyModel(session, params.value);
+          if (
+            String(params.value || "").trim() === "oxta-reasoning" &&
+            session.thinking === "off"
+          ) {
+            session.thinking = "high";
+          }
         } else if (configId === "thinking") {
           const val = String(params.value ?? "off");
           if (THINKING_OPTIONS.some((o) => o.value === val)) {
