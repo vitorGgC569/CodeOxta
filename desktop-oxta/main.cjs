@@ -27,7 +27,13 @@ function getArgValue(name) {
 
 const SMOKE_TEST = process.argv.includes("--smoke-test");
 const SERVER_PORT = Number(getArgValue("--smoke-port") || process.env.CODEOXTA_PORT || "3773");
-const SMOKE_BASE_DIR = getArgValue("--smoke-base-dir");
+const EXPLICIT_SMOKE_BASE_DIR = getArgValue("--smoke-base-dir");
+// Always isolate --smoke-test in a temp directory so it can never migrate ~/.t3/userdata.
+const AUTO_SMOKE_BASE_DIR =
+  SMOKE_TEST && !EXPLICIT_SMOKE_BASE_DIR
+    ? fs.mkdtempSync(path.join(os.tmpdir(), "codeoxta-smoke-"))
+    : undefined;
+const SMOKE_BASE_DIR = EXPLICIT_SMOKE_BASE_DIR || AUTO_SMOKE_BASE_DIR;
 const DAEMON_URL = (process.env.OXTAINFER_DAEMON_URL || "http://127.0.0.1:8080").replace(
   /\/+$/,
   "",
@@ -1019,6 +1025,11 @@ function cleanupChildren() {
     killChildSafe(daemonProc);
     daemonProc = null;
   }
+  if (AUTO_SMOKE_BASE_DIR) {
+    try {
+      fs.rmSync(AUTO_SMOKE_BASE_DIR, { recursive: true, force: true });
+    } catch {}
+  }
 }
 
 app.on("second-instance", () => {
@@ -1099,7 +1110,25 @@ app.whenReady().then(async () => {
       return;
     }
     if (splashWin && !splashWin.isDestroyed()) splashWin.close();
-    dialog.showErrorBox("Erro ao iniciar CodeOxta", err.message || String(err));
+    const errMsg = err && err.message ? err.message : String(err);
+    if (/MigrationError/i.test(errMsg)) {
+      const { response } = await dialog.showMessageBox({
+        type: "error",
+        title: "Erro ao iniciar CodeOxta",
+        message: "O banco de dados local foi atualizado por uma versao mais nova do CodeOxta.",
+        detail: errMsg,
+        buttons: ["Atualizar CodeOxta agora", "Abrir Releases", "Fechar"],
+        defaultId: 0,
+        cancelId: 2,
+      });
+      if (response === 0) {
+        await checkForUpdates({ interactive: true });
+      } else if (response === 1) {
+        await shell.openExternal(RELEASES_PAGE_URL);
+      }
+    } else {
+      dialog.showErrorBox("Erro ao iniciar CodeOxta", errMsg);
+    }
     isQuitting = true;
     cleanupChildren();
     app.quit();
