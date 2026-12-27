@@ -36,6 +36,12 @@ Veja mais detalhes técnicos e comandos de build no [Guia PT-BR](./README_OXTA.m
 
 Instale o aplicativo para Windows x64 em um computador com AVX2 e Vulkan. É preciso internet para obter os pesos no primeiro uso de cada variante. Os arquivos ficam em `%LOCALAPPDATA%\OxtaInfer\models`. O instalador inclui o motor e o runtime de ditado, sem exigir Python nem credenciais pessoais.
 
+Na versão 1.2.25, o motor confere a memória e o espaço livre na unidade dos modelos antes de baixar os pesos. Se faltar VRAM, feche aplicativos que usam a GPU ou escolha uma variante menor. O ditado usa a CPU e dispensa VRAM.
+
+O download usa o curl do Windows e ajusta o paralelismo entre 2, 4 e 8 conexões conforme a velocidade medida. Arquivos pequenos e servidores sem suporte a intervalos podem usar uma conexão. Se a conexão cair, escolha o mesmo modelo novamente. Mantenha os arquivos temporários para aproveitar os trechos já salvos. Quando o servidor exige uma transferência única, pode ser necessário reiniciar esse arquivo.
+
+Cada arquivo baixado passa por verificação SHA-256 integral. A estimativa de tempo cobre apenas a transferência. Consulte **OxtaInfer → Status do Motor (GPU / VRAM)** para ver os tempos de download, verificação, conversão e carga.
+
 - OXTA Compact baixa cerca de 1,15 GiB para respostas curtas. Para trabalhar com arquivos, escolha Standard (2,33 GiB) ou Native.
 - OXTA Native e Reasoning compartilham um download de 26,76 GiB. Com 30 GiB livres adicionais, o motor tenta preparar o OxtaPack local verificado. Essa primeira conversão pode levar vários minutos e mantém os originais. Sem espaço adicional, os pesos originais continuam utilizáveis.
 - OXTA Voz no instalador desktop baixa cerca de 141 MiB. Clique no microfone, aguarde o destaque e fale. Clique novamente para finalizar o ditado em português. A transcrição usa a CPU local. O ZIP abre a versão web, com controles de áudio próprios.

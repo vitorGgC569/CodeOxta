@@ -5,6 +5,9 @@ let activated = false,
   current = null;
 let state = { phase: "idle", text: "", model: null, message: "Microfone desligado" };
 const listeners = new Set();
+ipcRenderer.on("oxta-voice-progress", (_event, message) => {
+  if (current && !current.stopping && state.phase === "loading") update("loading", message);
+});
 window.addEventListener(
   "click",
   (event) => {

@@ -459,6 +459,20 @@ async function showStatusDialog() {
   const h = (hw.ok && hw.json) || {};
   const lines = [
     `Fase: ${s.phase || "?"}`,
+    ...(s.transfer?.stage
+      ? [
+          s.message,
+          `Conexões ativas: ${s.transfer.connections} · Pico: ${s.transfer.peak_connections} · Retomados: ${(s.transfer.resumed_bytes / 1048576).toFixed(1)} MiB`,
+          [
+            ["Download", s.transfer.download_ms],
+            ["Verificação", s.transfer.verification_ms],
+            ["Conversão", s.transfer.conversion_ms],
+            ["Carga", s.transfer.loading_ms],
+          ]
+            .map(([name, ms]) => `${name} ${ms ? (ms / 1000).toFixed(2) + " s" : "—"}`)
+            .join(" · "),
+        ]
+      : []),
     `Modelo ativo: ${activeLabel}`,
     `GPU: ${s.adapter_name || "(aguardando carga)"}`,
     `VRAM alocada: ${typeof s.vram_allocated_mib === "number" ? s.vram_allocated_mib.toFixed(0) : "0"} MiB`,
@@ -1148,7 +1162,7 @@ function createMainWindow(targetUrl) {
     mainWin = null;
   });
 
-  voice.bind(mainWin, targetUrl);
+  voice.bind(mainWin, targetUrl, OXTA_BIN);
   mainWin.loadURL(targetUrl);
 
   if (SMOKE_TEST) {

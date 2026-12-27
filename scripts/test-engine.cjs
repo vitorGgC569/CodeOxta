@@ -64,6 +64,21 @@ test(
       const data = await status.json();
       checkDaemon(data, m);
       assert.equal(data.active_model, null);
+      if (m.version === "0.1.19") {
+        assert.equal(data.failed_model, null);
+        for (const key of [
+          "network_bytes",
+          "resumed_bytes",
+          "connections",
+          "peak_connections",
+          "download_ms",
+          "verification_ms",
+          "conversion_ms",
+          "loading_ms",
+        ])
+          assert.equal(data.transfer[key], 0, key);
+        assert.equal(data.transfer.eta_seconds, null);
+      }
       const models = await (await request("/v1/models")).json();
       if (m.version === "0.1.17") {
         assert.ok(models.data.some((x) => x.id === "qwen4-35b-a3b"));

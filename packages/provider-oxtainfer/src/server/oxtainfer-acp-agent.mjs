@@ -607,6 +607,7 @@ async function fetchStatus(signal) {
     if (!res.ok) return null;
     const status = await res.json();
     status.active_model = sessionModelId(status.active_model);
+    if (status.failed_model) status.failed_model = sessionModelId(status.failed_model);
     return status;
   } catch {
     return null;
@@ -757,15 +758,34 @@ async function waitUntilModelReady(sessionId, modelOrSession, signal) {
 
   let lastPhase = "";
   let lastPctBucket = -1;
+  let lastReport = 0;
+  let seenBytes = false;
+  let shownEta = false;
   let prepareRetries = 0;
   while (!signal.aborted) {
     st = await fetchStatus(signal);
     if (st) {
+      if (st.error_code && st.failed_model === model) throw new Error(st.message || st.error_code);
       if (statusMatchesSessionProfile(st, session)) {
         if (typeof st.profile_id === "number") session.activeProfileId = st.profile_id;
         const vram =
           typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
-        sendThought(sessionId, `Modelo pronto: ${label} (${vram} MiB VRAM)\n`);
+        const timings =
+          st.transfer?.stage === "ready"
+            ? [
+                ["Download", st.transfer.download_ms],
+                ["Verificação", st.transfer.verification_ms],
+                ["Conversão", st.transfer.conversion_ms],
+                ["Carga", st.transfer.loading_ms],
+              ]
+                .filter(([, ms]) => ms > 0)
+                .map(([name, ms]) => `${name} ${(ms / 1000).toFixed(1)} s`)
+                .join(" · ")
+            : "";
+        sendThought(
+          sessionId,
+          `Modelo pronto: ${label} (${vram} MiB VRAM)${timings ? " · " + timings : ""}\n`,
+        );
         return st;
       }
       if (st.phase === "error" && st.active_model === model) {
@@ -782,6 +802,7 @@ async function waitUntilModelReady(sessionId, modelOrSession, signal) {
           sendThought(sessionId, `Modelo pronto em modo compatível: ${label}\n`);
           return st;
         }
+        if (prepareRetries >= 3) throw new Error(st.message || `Falha ao preparar ${label}`);
         prepareRetries += 1;
         await fetch(`${DEFAULT_DAEMON_URL}/api/models/prepare`, {
           method: "POST",
@@ -790,34 +811,32 @@ async function waitUntilModelReady(sessionId, modelOrSession, signal) {
           signal,
         }).catch(() => {});
       }
-      const phaseKey = `${st.phase}:${st.active_model ?? ""}`;
-      if (st.phase === "downloading") {
-        const rawPct = typeof st.progress_pct === "number" ? st.progress_pct : 0;
-        const pctBucket = Math.floor(rawPct / 10);
-        if (phaseKey !== lastPhase || pctBucket >= lastPctBucket + 1) {
-          const pct = rawPct.toFixed(0);
-          const speed = typeof st.mb_per_s === "number" ? st.mb_per_s.toFixed(1) : "0.0";
-          const dl = typeof st.downloaded_mb === "number" ? st.downloaded_mb.toFixed(0) : "0";
-          const tot = typeof st.total_mb === "number" ? st.total_mb.toFixed(0) : "?";
-          const activeLabel =
-            st.active_model && st.active_model !== model
-              ? `${modelLabel(st.active_model)} -> ${label}`
-              : label;
-          sendThought(
-            sessionId,
-            `Preparando modelo ${activeLabel}: baixando ${pct}% (${dl}/${tot} MB, ${speed} MB/s)...\n`,
-          );
-          lastPhase = phaseKey;
-          lastPctBucket = pctBucket;
-        }
-      } else if (phaseKey !== lastPhase) {
-        const activeLabel =
-          st.active_model && st.active_model !== model
-            ? `${modelLabel(st.active_model)} -> ${label}`
-            : label;
-        sendThought(sessionId, `Preparando modelo ${activeLabel}: carregando...\n`);
+      const stage = st.transfer?.stage || st.phase;
+      const phaseKey = `${stage}:${st.active_model ?? ""}`;
+      const now = Date.now();
+      const bucket = Math.floor((st.progress_pct || 0) / 5);
+      const receiving = st.phase === "downloading" && st.downloaded_mb > 0;
+      if (
+        phaseKey !== lastPhase ||
+        (receiving && (!seenBytes || (!shownEta && st.transfer?.eta_seconds != null))) ||
+        (st.phase === "downloading" && (bucket > lastPctBucket || now - lastReport >= 30000))
+      ) {
+        const detail =
+          st.transfer?.stage && st.message
+            ? st.message
+            : st.phase === "downloading" && st.total_mb > 0
+              ? `Baixando ${(st.progress_pct || 0).toFixed(1)}% · ${(st.mb_per_s || 0).toFixed(1)} MiB/s`
+              : "Preparando modelo…";
+        const connections = st.transfer?.connections;
+        sendThought(
+          sessionId,
+          `${modelLabel(st.active_model || model)} · ${detail}${connections ? ` · ${connections} ${connections === 1 ? "conexão" : "conexões"}` : ""}\n`,
+        );
         lastPhase = phaseKey;
-        lastPctBucket = -1;
+        lastReport = now;
+        lastPctBucket = bucket;
+        seenBytes = receiving;
+        shownEta = receiving && st.transfer?.eta_seconds != null;
       }
     }
     await sleep(1200, signal);

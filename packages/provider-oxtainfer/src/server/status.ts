@@ -208,6 +208,7 @@ interface DaemonStatus {
   readonly service?: string;
   readonly api_version?: number;
   readonly version?: string;
+  readonly transfer?: { readonly stage?: string };
   readonly progress_pct?: number;
   readonly mb_per_s?: number;
   readonly message?: string;
@@ -216,6 +217,12 @@ interface DaemonStatus {
 function formatDaemonMessage(st: DaemonStatus | undefined): string | undefined {
   if (!st) return undefined;
   const label = st.active_model ? (catalogEntry(st.active_model)?.label ?? "OXTA") : "modelo";
+  if (
+    st.transfer?.stage &&
+    st.message &&
+    (st.phase === "downloading" || st.phase === "loading" || st.transfer.stage === "error")
+  )
+    return st.message;
   if (st.phase === "downloading") {
     const pct = typeof st.progress_pct === "number" ? st.progress_pct.toFixed(1) : "0.0";
     const speed = typeof st.mb_per_s === "number" ? st.mb_per_s.toFixed(1) : "0.0";

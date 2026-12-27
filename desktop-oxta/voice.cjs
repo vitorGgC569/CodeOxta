@@ -3,9 +3,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
-const { pipeline } = require("node:stream/promises");
-const url =
-  "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin";
+const { createInterface } = require("node:readline");
 const bytes = 147951465;
 const sha = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
 let active;
@@ -19,23 +17,34 @@ async function valid(file) {
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   return hash.digest("hex") === sha;
 }
-async function prepare(root, signal) {
+async function prepare(root, signal, engine, report = () => {}) {
   const dir = path.join(root, "OxtaInfer", "models", "oxta-voz");
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, "oxta-voz.bin");
   if (await valid(dest)) return dest;
-  const part = dest + "." + crypto.randomUUID() + ".part";
-  try {
-    const res = await fetch(url, { signal });
-    if (!res.ok || !res.body || !res.url.startsWith("https://")) throw Error("download");
-    await pipeline(res.body, fs.createWriteStream(part, { flags: "wx" }), { signal });
-    if (!(await valid(part))) throw Error("hash");
-    signal.throwIfAborted();
-    fs.renameSync(part, dest);
-    return dest;
-  } finally {
-    fs.rmSync(part, { force: true });
-  }
+  signal.throwIfAborted();
+  await new Promise((resolve, reject) => {
+    const child = spawn(engine, ["fetch-voice"], {
+      signal,
+      windowsHide: true,
+      env: { ...process.env, LOCALAPPDATA: root },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const lines = createInterface({ input: child.stdout });
+    lines.on("line", (line) => {
+      try {
+        const { message } = JSON.parse(line);
+        if (!signal.aborted && typeof message === "string" && message) report(message);
+      } catch {
+        /* Ignore non-progress lines from older engines. */
+      }
+    });
+    child.once("error", reject);
+    child.once("close", (code) => (code === 0 ? resolve() : reject(Error("download"))));
+  });
+  signal.throwIfAborted();
+  if (!(await valid(dest))) throw Error("hash");
+  return dest;
 }
 function decode(bin, model, wave, signal, lang = "pt") {
   return new Promise((resolve, reject) => {
@@ -54,7 +63,7 @@ function decode(bin, model, wave, signal, lang = "pt") {
     p.stdin.end(wave);
   });
 }
-function bind(win, url) {
+function bind(win, url, engine) {
   const { ipcMain } = require("electron");
   const origin = new URL(url).origin;
   const wc = win.webContents;
@@ -80,7 +89,10 @@ function bind(win, url) {
       stop();
       const run = (active = new AbortController());
       model = null;
-      const file = await prepare(process.env.LOCALAPPDATA, run.signal);
+      const file = await prepare(process.env.LOCALAPPDATA, run.signal, engine, (message) => {
+        if (active === run && !wc.isDestroyed() && new URL(wc.getURL()).origin === origin)
+          wc.send("oxta-voice-progress", message);
+      });
       if (active !== run) return false;
       model = file;
       return true;
