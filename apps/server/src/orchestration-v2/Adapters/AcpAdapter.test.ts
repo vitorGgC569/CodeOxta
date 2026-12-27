@@ -3558,6 +3558,79 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "OXTA restores text only once on a cold load and treats a resumable cutoff as a pause",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("oxtainfer");
+        const open = () =>
+          openAcpHarness({
+            flavor: { driver },
+            runtime: { onPrompt: () => Effect.succeed(END_TURN) },
+          });
+        const saved = yield* Effect.gen(function* () {
+          const first = yield* open();
+          yield* first.thread.turn("Build page");
+          return first.thread.currentProviderThread();
+        }).pipe(Effect.scoped);
+        const id = saved.nativeThreadRef?.nativeId;
+        if (!id) return assert.fail("Missing native session id");
+        const setup = acpStartResult(id);
+        const cold = () =>
+          Effect.succeed({
+            ...setup,
+            sessionSetupResult: { ...setup.sessionSetupResult, _meta: { oxtaNeedsHistory: true } },
+          });
+        let calls = 0;
+        const reopened = yield* openAcpHarness({
+          ensureThread: false,
+          initialNativeThreadId: id,
+          flavor: { driver },
+          runtime: {
+            onStart: cold,
+            onLoadSession: cold,
+            onResumeSession: cold,
+            onPrompt: (_p, _o, ctrl) =>
+              ctrl.emitSessionUpdate(u.msg("CSS fragment"), id).pipe(
+                Effect.as({
+                  stopReason: "max_tokens" as const,
+                  _meta: { oxtaCanContinue: true },
+                }),
+              ),
+          },
+        });
+        const providerThread = yield* reopened.harness.session.resumeThread({
+          providerThread: saved,
+          modelSelection: reopened.modelSelection,
+          runtimePolicy: reopened.runtimePolicy,
+        });
+        const history = [
+          { role: "user" as const, content: "Build page" },
+          { role: "assistant" as const, content: "CSS fragment" },
+        ];
+        for (const ordinal of [2, 3]) {
+          yield* reopened.harness.session.startTurn({
+            ...(yield* reopened.turnInputFor(providerThread, "Continue", ordinal)),
+            readSessionHistory: () =>
+              Effect.sync(() => {
+                calls++;
+                return history;
+              }),
+          });
+          const terminal = yield* reopened.harness.awaitEventOf(
+            "turn.terminal",
+            (e) => e.runOrdinal === ordinal,
+          );
+          assert.equal(terminal.status, "completed");
+          assert.deepEqual(
+            reopened.controller().prompts().at(-1)?._meta?.oxtaHistory,
+            ordinal === 2 ? history : undefined,
+          );
+        }
+        assert.equal(calls, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("does not resend delivered T3 instructions when the native session is reopened", () =>
     Effect.gen(function* () {
       const open = (initialNativeThreadId?: string) =>

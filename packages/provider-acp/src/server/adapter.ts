@@ -3250,6 +3250,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }),
           );
         });
+        let historyRequestedFor: string | undefined;
         const setActiveSessionSetup = Effect.fnUntraced(function* (
           setup: AcpSessionRuntime.AcpSessionRuntimeStartResult,
         ) {
@@ -3269,6 +3270,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           rootForegroundWork = undefined;
           agentRequests.clear();
           nativeChildren.clear();
+          historyRequestedFor =
+            driver === "oxtainfer" && setup.sessionSetupResult._meta?.oxtaNeedsHistory === true
+              ? setup.sessionId
+              : undefined;
           yield* Ref.set(activeSessionSetup, setup);
           yield* resetPublishedCatalogKey;
         });
@@ -12171,8 +12176,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* Ref.update(deliveredInstructions, (current) =>
             new Map(current).set(sessionId, { ...current.get(sessionId), ...sentInstructions }),
           );
+          const history =
+            historyRequestedFor === sessionId && turnInput.readSessionHistory
+              ? yield* turnInput.readSessionHistory()
+              : undefined;
           return {
             prompt,
+            history,
             sentInstructions,
             appContextEntries,
             compactionMarker,
@@ -12455,7 +12465,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   const failure =
                     hiddenFailure?.failure ??
-                    (context.interrupted
+                    (context.interrupted ||
+                    (driver === "oxtainfer" &&
+                      result.stopReason === "max_tokens" &&
+                      result._meta?.oxtaCanContinue === true)
                       ? undefined
                       : stopReasonFailure(result.stopReason, result.error));
                   const status =
@@ -13161,7 +13174,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 compactSession === undefined
                   ? sendPromptWhenIdle(
                       context,
-                      () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+                      () =>
+                        runtime
+                          .prompt(
+                            {
+                              prompt: promptParts!.prompt,
+                              ...(promptParts?.history?.length
+                                ? { _meta: { oxtaHistory: promptParts.history } }
+                                : {}),
+                            },
+                            promptOptions,
+                          )
+                          .pipe(
+                            Effect.tap((answer) =>
+                              Effect.sync(() => {
+                                if (
+                                  answer.stopReason !== "cancelled" &&
+                                  historyRequestedFor === requestedSessionId &&
+                                  promptGeneration === Ref.getUnsafe(runtimeCallbackGeneration)
+                                )
+                                  historyRequestedFor = undefined;
+                              }),
+                            ),
+                          ),
                       busyRetryLimitPaused(context),
                       superseded,
                     )

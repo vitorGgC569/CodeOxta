@@ -18,6 +18,8 @@ test(
     const first = fs.mkdtempSync(path.join(os.tmpdir(), "save-block-"));
     t.after(() => fs.rmSync(first, { recursive: true, force: true }));
     const attempts = new Map();
+    let pressure = false;
+    const prompts = [];
     const calls = [],
       clears = [];
     const html = '<!doctype html>\n<html lang="pt-BR"><body>ação 🍇</body></html>\n';
@@ -37,6 +39,10 @@ test(
             max_ctx: 8192,
           }),
         );
+      if (req.url === "/api/context/budget" && pressure && body.length > 5000)
+        return res.end(
+          JSON.stringify({ exact: true, prompt_tokens: 8120, max_ctx: 8192, remaining_tokens: 56 }),
+        );
       if (req.url === "/api/context/budget")
         return res.end(
           JSON.stringify({
@@ -51,6 +57,7 @@ test(
         clears.push([req.headers["x-oxta-owner"], JSON.parse(body).session_id]);
       if (req.url !== "/v1/chat/completions") return res.end("{}");
       const data = JSON.parse(body);
+      prompts.push(data.messages);
       calls.push([req.headers["x-oxta-owner"], data.session_id, data.oxta_structured_tools]);
       const input = data.messages.at(-1).content?.startsWith("A gravação não aconteceu.")
         ? data.messages.at(-2).content
@@ -118,6 +125,8 @@ test(
         return res.end("data: [DONE]\n\n");
       }
       let delta = { content: "```html\n" + html + "```\n" };
+      if (input === "Mostre o CSS cortado")
+        delta = { content: "```css\n.banner{" + " color:red;".repeat(900) + "\n.finalXYZ{" };
       if (data.messages.at(-1).role === "tool") delta = { content: "OK" };
       const invalid = input.includes("dois arquivos");
       if (invalid)
@@ -231,5 +240,57 @@ test(
     }
     assert.equal(fs.existsSync(path.join(first, "different.html")), false);
     assert.equal(fs.readFileSync(path.join(first, "retry.html"), "utf8"), html);
+    const reloaded = "restored";
+    const load = await rpc("session/load", { sessionId: reloaded, cwd: first, mcpServers: [] });
+    assert.equal(load._meta?.oxtaNeedsHistory, true);
+    await rpc("session/set_model", { sessionId: reloaded, modelId: "oxta-standard" });
+    const history = [
+      { role: "user", content: "Crie uma landing page de hortifruti" },
+      { role: "assistant", content: "<main>abacaxi</main>" },
+      { role: "tool", content: "não reproduza a ferramenta" },
+    ];
+    const resume = () =>
+      rpc("session/prompt", {
+        sessionId: reloaded,
+        prompt: [{ type: "text", text: "Continue" }],
+        _meta: { oxtaHistory: history },
+      });
+    await resume();
+    assert.deepEqual(prompts.at(-1).slice(1, 3), history.slice(0, 2));
+    assert.equal(prompts.at(-1).length, 4);
+    await resume();
+    assert.equal(prompts.at(-1).filter((m) => m.content.includes("abacaxi")).length, 1);
+    const empty = await open();
+    const count = prompts.length;
+    assert.match((await prompt(empty, "continue")).text, /histórico|contexto/i);
+    assert.equal(prompts.length, count);
+    const cut = await prompt(empty, "Mostre o CSS cortado");
+    assert.equal(cut.stopReason, "max_tokens");
+    assert.equal(cut._meta?.oxtaCanContinue, true);
+    assert.match(cut.text, /\x60\x60\x60\n\n\*\*Limite/);
+    const again = "cold-after-length";
+    await rpc("session/load", { sessionId: again, cwd: first, mcpServers: [] });
+    await rpc("session/set_model", { sessionId: again, modelId: "oxta-standard" });
+    await rpc("session/prompt", {
+      sessionId: again,
+      prompt: [{ type: "text", text: "Continue" }],
+      _meta: {
+        oxtaHistory: [
+          { role: "user", content: "Mostre o CSS cortado" },
+          { role: "assistant", content: cut.text },
+        ],
+      },
+    });
+    assert.ok(prompts.at(-1)[2].content.endsWith(".finalXYZ{"));
+    assert.ok(!prompts.at(-1)[2].content.includes("Limite desta resposta"));
+    pressure = true;
+    await prompt(empty, "continue");
+    const tail = prompts.at(-1);
+    assert.equal(tail[1].content, "Mostre o CSS cortado");
+    assert.ok(tail[2].content.endsWith(".finalXYZ{"));
+    assert.ok(tail[2].content.length < 4800);
+    assert.equal(tail.length, 4);
+    await prompt(empty, "Compactar e continuar");
+    assert.equal(prompts.at(-1)[1].content, "Mostre o CSS cortado");
   },
 );

@@ -1591,7 +1591,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 });
                 const fiber = yield* runLoggedRequest(
                   "session/prompt",
-                  requestPayload,
+                  requestPayload._meta?.oxtaHistory
+                    ? { sessionId: requestPayload.sessionId, prompt: requestPayload.prompt }
+                    : requestPayload,
                   acp.agent
                     .prompt(requestPayload)
                     .pipe(

@@ -681,6 +681,10 @@ export interface ProviderAdapterEnsureThreadInput {
 }
 
 export interface ProviderAdapterTurnInput {
+  /** Read only when a local runtime reports an empty session after a reload. */
+  readonly readSessionHistory?: () => Effect.Effect<
+    Array<{ role: "user" | "assistant"; content: string }>
+  >;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;

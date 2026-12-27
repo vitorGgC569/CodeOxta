@@ -3906,9 +3906,91 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
+      const baseSession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
+      // An ACP process may have been evicted while the native ID survived.
+      // Only rehydrate visible text from delivered turns in this exact conversation.
+      const readSessionHistory = Effect.fn("ProviderTurnStartService.readSessionHistory")(
+        function* () {
+          const { runs, attempts, providerTurns } = yield* fullTurnRecords;
+          const boundary = contextBoundaryOrdinal({ runs, turnItems: projection.turnItems });
+          const delivered = new Set(
+            providerTurns
+              .filter(
+                (turn) =>
+                  turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn),
+              )
+              .map((turn) => turn.runAttemptId),
+          );
+          const kept = new Set(
+            attempts
+              .filter(
+                (source) =>
+                  source.providerThreadId === providerThread.id &&
+                  source.nativeThreadId === initialNativeThreadId &&
+                  delivered.has(source.id),
+              )
+              .map((source) => source.runId),
+          );
+          const ids = runs
+            .filter(
+              (source) =>
+                source.threadId === threadId &&
+                source.providerThreadId === providerThread.id &&
+                source.providerInstanceId === run.providerInstanceId &&
+                source.ordinal >= boundary &&
+                source.ordinal < run.ordinal &&
+                (source.status === "completed" || source.status === "failed") &&
+                kept.has(source.id),
+            )
+            .slice(-12)
+            .map((source) => source.id);
+          if (!ids.length) return [];
+          const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+            turnItemRunIds: ids,
+            turnItemTypes: ["user_message", "assistant_message"],
+          });
+          const history: Array<{ role: "user" | "assistant"; content: string }> = [];
+          for (const item of turnItems.toSorted((a, b) => a.ordinal - b.ordinal)) {
+            if (
+              item.providerThreadId !== providerThread.id ||
+              item.runId === null ||
+              !ids.includes(item.runId)
+            )
+              continue;
+            if (
+              item.type === "user_message" &&
+              (item.inputIntent === "turn_start" || item.inputIntent === "queued_turn") &&
+              item.text.trim()
+            )
+              history.push({ role: "user", content: item.text.slice(0, 16000) });
+            if (
+              item.type === "assistant_message" &&
+              !item.streaming &&
+              item.phase !== "commentary" &&
+              item.delivery !== "async" &&
+              item.text.trim()
+            )
+              history.push({ role: "assistant", content: item.text.slice(-32000) });
+          }
+          return history;
+        },
+        Effect.orElseSucceed(() => []),
+      );
+      const deliverySession =
+        session.driver === "oxtainfer" &&
+        initialNativeThreadId != null &&
+        sameNativeThread &&
+        !run.freshContext &&
+        !resumeFellBack &&
+        existingSessionProjection?.cwd === resolvedRuntimePolicy.cwd
+          ? {
+              ...baseSession,
+              startTurn: (turn: ProviderAdapter.ProviderAdapterTurnInput) =>
+                baseSession.startTurn({ ...turn, readSessionHistory }),
+            }
+          : baseSession;
       // Read last, so a steer edited or cancelled during startup is not sent as it was.
       const alone = { steers: [], promptText: userText, attachments: promptAttachments };
       const prompt =
