@@ -64,7 +64,7 @@ test(
       const data = await status.json();
       checkDaemon(data, m);
       assert.equal(data.active_model, null);
-      if (m.version === "0.1.19") {
+      if (["0.1.19", "0.1.20", "0.1.21"].includes(m.version)) {
         assert.equal(data.failed_model, null);
         for (const key of [
           "network_bytes",

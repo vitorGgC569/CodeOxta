@@ -23,7 +23,8 @@ export interface StreamTokenRate {
 
 const streamStates = new Map<string, StreamTokenState>();
 
-const STATUS_LINE_RE = /^(?:Preparando modelo |Modelo pronto:)/i;
+const STATUS_LINE_RE =
+  /^(?:Preparando modelo |Modelo pronto(?: em modo compatível)?:|Preparando [\w.-]+ \([\d.,]+ KB\))/i;
 
 function stripStatusLines(text: string): string {
   return text

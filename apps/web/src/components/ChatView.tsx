@@ -4368,6 +4368,7 @@ export default function ChatView(props: ChatViewProps) {
                       : null
                   }
                   worktreeSetup={worktreeSetup}
+                  onInterruptGeneration={onInterruptStable}
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}

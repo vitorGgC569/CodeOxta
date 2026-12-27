@@ -34,6 +34,16 @@ const CATALOG = [
 // Existing threads keep their original keys across daemon upgrades.
 const sessionModelId = (id) => CATALOG.find((entry) => entry.publicId === id)?.id ?? id;
 const modelLabel = (id) => CATALOG.find((entry) => entry.id === id)?.name ?? "OXTA";
+const scopedCache = (model) => model === "oxta-compact" || model === "qwen3-4b";
+async function clearCache(session) {
+  if (!session || !scopedCache(session.model)) return;
+  await fetch(`${DEFAULT_DAEMON_URL}/api/sessions/clear`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-Oxta-Owner": cacheOwner },
+    body: JSON.stringify({ session_id: session.cacheId }),
+    signal: AbortSignal.timeout(1500),
+  }).catch(() => undefined);
+}
 const supportsThinking = (id) => !["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id);
 
 const THINKING_OPTIONS = [
@@ -336,7 +346,7 @@ function walkFiles(dir, root, out, limit = 200) {
   }
 }
 
-async function executeTool(cwd, name, rawArgs, signal) {
+async function executeTool(cwd, name, rawArgs, signal, createOnly = false) {
   let args = {};
   if (typeof rawArgs === "string") {
     try {
@@ -388,7 +398,10 @@ async function executeTool(cwd, name, rawArgs, signal) {
         const tmp = `${full}.oxta-tmp-${process.pid}-${NodeCrypto.randomUUID().slice(0, 8)}`;
         try {
           NodeFS.writeFileSync(tmp, newText, "utf8");
-          NodeFS.renameSync(tmp, full);
+          if (createOnly) {
+            NodeFS.linkSync(tmp, full);
+            NodeFS.unlinkSync(tmp);
+          } else NodeFS.renameSync(tmp, full);
         } catch (err) {
           try {
             if (NodeFS.existsSync(tmp)) NodeFS.unlinkSync(tmp);
@@ -1235,6 +1248,31 @@ async function emitInlineHtmlRender(sessionId, session, { html, title }, signal)
   return res.ok && !res.isError;
 }
 
+// No model-supplied path, no arbitrary intent inference, no partial or ambiguous blocks.
+// Reuse bytes only for an explicit stand-alone request from the composer.
+function previousHtmlWrite(prompt, previous) {
+  if (
+    !Array.isArray(prompt) ||
+    prompt.length !== 1 ||
+    prompt[0]?.type !== "text" ||
+    previous?.role !== "assistant" ||
+    previous.tool_calls ||
+    !previous.complete
+  )
+    return;
+  const match =
+    /^(?:salve|salvar|grave|gravar|save)\s+(?:(?:o|esse|este|the)\s+)?(?:html|código|codigo|bloco|code)(?:\s+(?:anterior|acima))?\s+(?:como|em|as)\s+([a-z0-9_-]{1,64}\.html?)[.!]?$/iu.exec(
+      extractPromptText(prompt).trim(),
+    );
+  if (!match || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./iu.test(match[1])) return;
+  const text = previous.content;
+  if (typeof text !== "string" || text.split("```").length !== 3) return;
+  const code = /^```(?:html|htm)?[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/im.exec(text)?.[1];
+  if (!code || !/^\s*(?:<!doctype\s+html\b|<html\b)/i.test(code) || !/<\/html>\s*$/i.test(code))
+    return;
+  return { path: match[1], content: code };
+}
+
 function extractFencedHtmlDocument(text) {
   const re = /```(?:html|htm)?\s*\r?\n([\s\S]*?)```/gi;
   let match;
@@ -1364,7 +1402,125 @@ function continuationHistory(history) {
   return [request, ...(tail || note ? [{ role: "assistant", content: tail + note }] : [])];
 }
 
-async function streamCompletion(sessionId, session, attachTools, signal) {
+// Read only complete JSON escape sequences. Partial arguments never reach executeTool.
+function readWritePreview(block) {
+  const parts = Object.create(null);
+  if (block.trimStart().startsWith("{")) {
+    for (const m of block.matchAll(
+      /"(name|path|content|replacement)"\s*:\s*"((?:[^"\\\x00-\x1f]|\\(?:u[\da-fA-F]{4}|["\\/bfnrt]))*)/g,
+    )) {
+      parts[m[1]] = JSON.parse('"' + m[2] + '"');
+    }
+  } else {
+    parts.name = block.match(/<function=([^>]+)>/)?.[1]?.trim();
+    for (const m of block.matchAll(
+      /<parameter=(path|content|replacement)>\r?\n?([\s\S]*?)(?:\r?\n?<\/parameter>|$)/g,
+    )) {
+      let value = m[2];
+      const end = value.lastIndexOf("<");
+      if (end >= 0 && "</parameter>".startsWith(value.slice(end)))
+        value = value.slice(0, end).replace(/\r?\n$/, "");
+      parts[m[1]] = value;
+    }
+  }
+  if (parts.name !== "write_file" && parts.name !== "edit_file") return;
+  const code = (parts.name === "write_file" ? parts.content : parts.replacement) ?? "";
+  return {
+    name: parts.name,
+    file: (parts.path || "").slice(-240),
+    bytes: Buffer.byteLength(code),
+    // Keep each projection well below the wire limit even with escaped control characters.
+    snippet: code.slice(-1800).toWellFormed(),
+    clipped: code.length > 1800,
+  };
+}
+
+function createLiveWrites(sessionId) {
+  const calls = new Map();
+  let buffer = "";
+  let anchor;
+  let lastAt = -Infinity;
+  return {
+    progress(delta, budget) {
+      const {
+        tool_fragment: part,
+        tool_bytes_buffered: size,
+        confirmed_tokens_total: tokens,
+        elapsed_ms: ms,
+      } = delta;
+      if (typeof part !== "string" || !Number.isFinite(ms) || !Number.isSafeInteger(tokens)) return;
+      buffer += part;
+      if (Buffer.byteLength(buffer) !== size) return;
+      anchor ??= { ms, tokens };
+      if (ms - lastAt < 180 && !part.includes("</tool_call>")) return;
+      lastAt = ms;
+      const blocks = buffer.split("<tool_call>").slice(1);
+      const index = blocks.length - 1;
+      if (index < 0) return;
+      const view = readWritePreview(blocks[index]);
+      if (!view) return;
+      const prev = calls.get(index);
+      const id = prev?.id ?? "call_oxta_" + NodeCrypto.randomUUID();
+      calls.set(index, { id, name: view.name });
+      const rate =
+        ms - anchor.ms >= 500 ? (1000 * (tokens - anchor.tokens)) / (ms - anchor.ms) : null;
+      const remaining =
+        budget.exact && budget.max_ctx > 0 && Number.isFinite(budget.prompt_tokens)
+          ? Math.max(0, budget.max_ctx - budget.prompt_tokens - tokens)
+          : null;
+      sendUpdate(sessionId, {
+        sessionUpdate: prev ? "tool_call_update" : "tool_call",
+        toolCallId: id,
+        title: "Gerando código",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { oxtaPreview: 1, ...view, tokens, rate, remaining },
+        rawOutput: size + " bytes",
+      });
+    },
+    retryTarget(prompt, cwd) {
+      // A preview cannot authorize an operation. Only retry an explicit, single,
+      // new file named by the user. Never reuse partial content as arguments.
+      if (calls.size !== 1 || calls.get(0)?.name !== "write_file") return;
+      const parts = buffer.split("<tool_call>");
+      if (parts.length !== 2 || !parts[1].trimEnd().endsWith("</tool_call>")) return;
+      const view = readWritePreview(parts[1]);
+      const file = view?.file;
+      if (!file || !/^[\w-]{1,64}\.html?$/iu.test(file) || !FILE_WRITE.test(prompt)) return;
+      const names = prompt.match(/[\w./\\-]+\.html?\b/giu);
+      if (names?.length !== 1 || names[0] !== file) return;
+      if (NodeFS.existsSync(resolveWorkspacePath(cwd, file))) return;
+      return file;
+    },
+    resetForRetry() {
+      buffer = "";
+      anchor = undefined;
+      lastAt = -Infinity;
+    },
+    match(index, name) {
+      const live = calls.get(index);
+      return live?.name === name ? live.id : undefined;
+    },
+    delivered(index) {
+      calls.delete(index);
+    },
+    close(reason = "Chamada incompleta ou cancelada.") {
+      for (const { id } of calls.values()) {
+        sendUpdate(sessionId, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: id,
+          status: "failed",
+          title: "Geração interrompida",
+          rawInput: null,
+          rawOutput: reason,
+        });
+      }
+      calls.clear();
+    },
+  };
+}
+
+async function streamCompletion(sessionId, session, attachTools, signal, live, retryFile) {
   const greeting = compactGreeting(session);
   const sysContent =
     session.model === "oxta-compact"
@@ -1389,13 +1545,43 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
       : [{ role: "system", content: sysContent }]),
     ...session.messages
       .filter((m) => m.role !== "system")
-      .map(({ continuation: _continuation, ...m }) => m),
+      .map(({ continuation: _continuation, complete: _complete, ...m }) => m),
   ];
-  const tools = attachTools
-    ? findT3McpServer(session)
-      ? [...CODING_TOOLS, RENDER_HTML_TOOL]
-      : CODING_TOOLS
-    : undefined;
+  if (retryFile) {
+    // Put the file name last so the model does not conflate the end of the
+    // HTML document with the end of the JSON object.
+    messagesWithSys.push({
+      role: "user",
+      content:
+        "A gravação não aconteceu. Repita somente a chamada write_file com o conteúdo solicitado. " +
+        "Informe primeiro content e por último path. Siga a ordem deste exemplo, trocando o conteúdo: " +
+        '<tool_call>{"name":"write_file","arguments":{"content":"<!doctype html><html><body>Exemplo</body></html>","path":' +
+        JSON.stringify(retryFile) +
+        "}}</tool_call>",
+    });
+  }
+  const tools = retryFile
+    ? CODING_TOOLS.filter((t) => t.function.name === "write_file").map(
+        ({ type, function: fn }) => ({
+          type,
+          function: {
+            ...fn,
+            parameters: {
+              ...fn.parameters,
+              properties: {
+                content: fn.parameters.properties.content,
+                path: fn.parameters.properties.path,
+              },
+              required: ["content", "path"],
+            },
+          },
+        }),
+      )
+    : attachTools
+      ? findT3McpServer(session)
+        ? [...CODING_TOOLS, RENDER_HTML_TOOL]
+        : CODING_TOOLS
+      : undefined;
   const {
     messages: compactedMessages,
     maxTokens,
@@ -1405,7 +1591,7 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   const body = {
     model: session.model,
     messages: compactedMessages,
-    ...(session.model === "oxta-compact" ? { session_id: session.cacheId, session_gen: 1 } : {}),
+    ...(scopedCache(session.model) ? { session_id: session.cacheId, session_gen: 1 } : {}),
     stream: true,
     max_tokens: maxTokens,
     ...thinkingOptions(session),
@@ -1416,12 +1602,14 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   };
   if (tools) {
     body.tools = tools;
+    body.oxta_tool_preview = true;
+    body.oxta_structured_tools = session.model === "qwen3-4b" && requestedMode === "exact";
   }
   const res = await fetch(`${DEFAULT_DAEMON_URL}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      ...(session.model === "oxta-compact" ? { "X-Oxta-Owner": cacheOwner } : {}),
+      ...(scopedCache(session.model) ? { "X-Oxta-Owner": cacheOwner } : {}),
     },
     signal,
     body: JSON.stringify(body),
@@ -1441,7 +1629,6 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   const toolMap = new Map();
   let finishReason = null;
   let sawDone = false;
-  let lastToolProgressAt = 0;
   let executionModeEffective = requestedMode;
   let fallbackReason = null;
   let confirmedTokensTotal = 0;
@@ -1494,6 +1681,8 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     }
   };
 
+  let retryCandidate;
+  let invalidStream = false;
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
@@ -1510,12 +1699,13 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
       const dataStr = rawLine.slice(5).trim();
       if (dataStr === "[DONE]") {
         sawDone = true;
-        continue;
+        break stream;
       }
       let chunk;
       try {
         chunk = JSON.parse(dataStr);
       } catch {
+        invalidStream = true;
         continue;
       }
       if (chunk.error) {
@@ -1530,22 +1720,7 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
           confirmedTokensTotal = chunk.oxta_delta.confirmed_tokens_total;
           reportUsage();
         }
-        if (chunk.oxta_delta.phase === "tool_call") {
-          const now = Date.now();
-          if (now - lastToolProgressAt >= 1000) {
-            lastToolProgressAt = now;
-            const toolName =
-              typeof chunk.oxta_delta.tool_name === "string" && chunk.oxta_delta.tool_name.trim()
-                ? chunk.oxta_delta.tool_name.trim()
-                : "ferramenta";
-            const bytes =
-              typeof chunk.oxta_delta.tool_bytes_buffered === "number"
-                ? chunk.oxta_delta.tool_bytes_buffered
-                : 0;
-            const kb = (bytes / 1024).toFixed(1);
-            sendThought(sessionId, `Preparando ${toolName} (${kb} KB)...\n`);
-          }
-        }
+        if (chunk.oxta_delta.phase === "tool_call") live.progress(chunk.oxta_delta, budget);
       }
       if (chunk.oxta_stats && typeof chunk.oxta_stats === "object") {
         if (typeof chunk.oxta_stats.execution_mode_effective === "string") {
@@ -1566,6 +1741,20 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
         sendThought(sessionId, delta.reasoning_content);
       }
       if (typeof delta.content === "string" && delta.content.length > 0) {
+        if (
+          !retryFile &&
+          body.oxta_structured_tools &&
+          !assistantText.trim() &&
+          /^\s*\[OxtaInfer\] JSON da ferramenta inválido na linha \d+, coluna \d+\. Nenhuma ferramenta foi executada\.$/u.test(
+            delta.content,
+          )
+        ) {
+          retryCandidate = live.retryTarget(
+            session.messages.at(-1)?.role === "user" ? session.messages.at(-1).content : "",
+            session.cwd,
+          );
+          if (retryCandidate) continue;
+        }
         const end = greeting ? delta.content.indexOf("?") : -1;
         flushSafeContent(end < 0 ? delta.content : delta.content.slice(0, end + 1));
         if (session.model === "oxta-compact" && !bufferingRawTool) {
@@ -1601,6 +1790,7 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     }
   }
 
+  if (sawDone) await reader.cancel().catch(() => undefined);
   if (pendingContent.length > 0) {
     if (bufferingRawTool) {
       rawToolBuffer += pendingContent;
@@ -1611,6 +1801,26 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
     pendingContent = "";
   }
 
+  if (retryCandidate) {
+    if (
+      !invalidStream &&
+      sawDone &&
+      finishReason === "stop" &&
+      !toolMap.size &&
+      !rawToolBuffer &&
+      !assistantText.trim() &&
+      confirmedTokensTotal > 0 &&
+      confirmedTokensTotal <= 256 &&
+      !signal.aborted
+    ) {
+      live.resetForRetry();
+      return streamCompletion(sessionId, session, attachTools, signal, live, retryCandidate);
+    }
+    const warning = "\n\n[OxtaInfer] JSON inválido. Nenhuma ferramenta foi executada.";
+    assistantText += warning;
+    sendText(sessionId, warning);
+    invalidStream = true;
+  }
   let toolCalls = [...toolMap.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, tc]) => tc)
@@ -1618,13 +1828,57 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
 
   // Strict transactional contract: ONLY execute tool calls when SSE completed cleanly
   // with `[DONE]` AND `finish_reason === "tool_calls"`. Never recover/execute raw truncated text.
-  if (toolCalls.length > 0 && (!sawDone || finishReason !== "tool_calls")) {
-    const warn =
-      "\n\n[OxtaInfer] Chamada de ferramenta descartada porque a resposta não encerrou com segurança (finish_reason=" +
-      String(finishReason ?? "none") +
-      ", done=" +
-      String(sawDone) +
-      ").";
+  const invalidCalls =
+    toolMap.size !== toolCalls.length ||
+    (retryFile && toolCalls.length !== 1) ||
+    toolCalls.some((tc) => {
+      const schema = tools?.find((t) => t.function.name === tc.name)?.function.parameters;
+      if (!schema) return true;
+      try {
+        const args = JSON.parse(tc.arguments);
+        if (!args || Array.isArray(args) || typeof args !== "object") return true;
+        if (
+          retryFile &&
+          (tc.name !== "write_file" ||
+            args.path !== retryFile ||
+            !/^\s*(?:<!doctype\s+html\b|<html\b)/i.test(args.content) ||
+            !/<\/html>\s*$/i.test(args.content))
+        )
+          return true;
+        if (schema.required?.some((key) => !Object.hasOwn(args, key))) return true;
+        if (
+          Object.entries(args).some(([key, v]) => {
+            const expected = schema.properties[key]?.type;
+            return expected === "integer" ? !Number.isInteger(v) : typeof v !== expected;
+          })
+        )
+          return true;
+        if (tc.name === "write_file" || tc.name === "edit_file" || tc.name === "read_file") {
+          if (!args.path.trim()) return true;
+          resolveWorkspacePath(session.cwd, args.path);
+        }
+        return false;
+      } catch {
+        return true;
+      }
+    });
+  if (
+    toolMap.size &&
+    (invalidStream ||
+      invalidCalls ||
+      rawToolBuffer.length ||
+      !sawDone ||
+      finishReason !== "tool_calls")
+  ) {
+    const warn = invalidCalls
+      ? "\n\n[OxtaInfer] Ferramenta, caminho ou argumentos inválidos. Nenhuma ferramenta foi executada."
+      : invalidStream
+        ? "\n\n[OxtaInfer] Fluxo inválido. Nenhuma ferramenta foi executada."
+        : "\n\n[OxtaInfer] Chamada de ferramenta descartada porque a resposta não encerrou com segurança (finish_reason=" +
+          String(finishReason ?? "none") +
+          ", done=" +
+          String(sawDone) +
+          ").";
     assistantText += warn;
     sendText(sessionId, warn);
     toolCalls = [];
@@ -1647,6 +1901,13 @@ async function streamCompletion(sessionId, session, attachTools, signal) {
   };
   session.lastTelemetry = telemetry;
 
+  if (retryFile && !toolMap.size && !assistantText.includes("[OxtaInfer]")) {
+    const warning =
+      "\n\n[OxtaInfer] A nova tentativa não retornou uma gravação válida. Nenhum arquivo foi criado.";
+    assistantText += warning;
+    sendText(sessionId, warning);
+  }
+  if (retryFile && toolCalls.length === 1) toolCalls[0].createOnly = true;
   return { assistantText, reasoningText, toolCalls, finishReason, sawDone, telemetry };
 }
 
@@ -1659,6 +1920,7 @@ function runAgent() {
       if (typeof cwd === "string" && cwd.trim() && NodePath.resolve(cwd) !== existing.cwd) {
         if (existing.cancel) throw new Error("Aguarde o fim da operação para trocar de pasta.");
         existing.cwd = NodePath.resolve(cwd);
+        void clearCache(existing);
         existing.cacheId = NodeCrypto.randomUUID();
         existing.messages = [];
       }
@@ -1687,6 +1949,9 @@ function runAgent() {
       throw Object.assign(new Error(`Modelo OxtaInfer desconhecido: ${next}`), { code: -32602 });
     }
     if (session.model !== next) {
+      if (session.cancel) throw new Error("Aguarde o fim da operação para trocar de modelo.");
+      void clearCache(session);
+      session.cacheId = NodeCrypto.randomUUID();
       session.thinking = next === "oxta-reasoning" ? "high" : "off";
     }
     session.model = next;
@@ -1761,6 +2026,7 @@ function runAgent() {
         const session = sessions.get(sessionId);
         if (!session)
           throw Object.assign(new Error(`Unknown session ${sessionId}`), { code: -32602 });
+        if (session.cancel) throw new Error("Já há uma operação ativa nesta conversa.");
         const userText = extractPromptText(params.prompt);
         if (WORKSPACE_QUERY.test(userText.trim())) {
           sendText(sessionId, "Pasta de trabalho atual\n\n    " + session.cwd);
@@ -1815,7 +2081,46 @@ function runAgent() {
             sessionId,
             "Contexto reduzido ao pedido e aos trechos recentes. O histórico continua visível.\n\n",
           );
+        let live;
         try {
+          const direct = previousHtmlWrite(params.prompt, previousHistory.at(-1));
+          if (direct) {
+            const id = "call_oxta_" + NodeCrypto.randomUUID();
+            sendUpdate(sessionId, {
+              sessionUpdate: "tool_call",
+              toolCallId: id,
+              kind: toolKind("write_file"),
+              status: "in_progress",
+              title: "write_file " + direct.path,
+              rawInput: direct,
+            });
+            const result = await executeTool(
+              session.cwd,
+              "write_file",
+              direct,
+              controller.signal,
+              true,
+            );
+            const text = result.ok
+              ? "Arquivo verificado em " + result.locationPath
+              : "Não foi possível criar " +
+                direct.path +
+                ". Confira a pasta e escolha outro nome se o arquivo já existir. Nenhum arquivo foi substituído.";
+            sendUpdate(sessionId, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: id,
+              status: result.ok ? "completed" : "failed",
+              ...(result.locationPath ? { locations: [{ path: result.locationPath }] } : {}),
+              content: [
+                ...(result.diff ? [result.diff] : []),
+                { type: "content", content: { type: "text", text } },
+              ],
+            });
+            sendText(sessionId, text);
+            if (result.ok) session.messages.push({ role: "assistant", content: text });
+            else session.messages = previousHistory;
+            return { stopReason: "end_turn" };
+          }
           const ready = await waitUntilModelReady(sessionId, session, controller.signal);
           if (!ready || controller.signal.aborted) {
             session.messages = previousHistory;
@@ -1829,8 +2134,10 @@ function runAgent() {
               session.messages = previousHistory;
               return { stopReason: "cancelled" };
             }
+            live?.close();
+            live = createLiveWrites(sessionId);
             const { assistantText, reasoningText, toolCalls, finishReason, sawDone, telemetry } =
-              await streamCompletion(sessionId, session, attachTools, controller.signal);
+              await streamCompletion(sessionId, session, attachTools, controller.signal, live);
             if (controller.signal.aborted) {
               session.messages = previousHistory;
               return { stopReason: "cancelled" };
@@ -1853,9 +2160,29 @@ function runAgent() {
                   ).catch(() => false);
                 }
               }
-              if (finalText) session.messages.push({ role: "assistant", content: finalText });
+              if (finalText)
+                session.messages.push({
+                  role: "assistant",
+                  content: finalText,
+                  complete:
+                    sawDone &&
+                    finishReason === "stop" &&
+                    !finalText.includes("[OxtaInfer]") &&
+                    finalText === assistantText,
+                });
+              const failure = assistantText.match(/\[OxtaInfer\] ([^\n]+)/u)?.[1];
+              if (failure) live.close(failure);
               if (finishReason === "length") {
-                const limited = telemetry.remaining <= telemetry.maxTokens + 16;
+                const limited = telemetry.remaining <= telemetry.maxTokens;
+                if (failure) {
+                  sendText(
+                    sessionId,
+                    limited
+                      ? "\n\nUse **Compactar e continuar** e peça uma gravação completa."
+                      : "\n\nDivida a alteração em arquivos ou etapas menores. Uma chamada parcial não pode ser retomada.",
+                  );
+                  return { stopReason: "max_tokens" };
+                }
                 sendText(
                   sessionId,
                   "\n\n**" +
@@ -1880,7 +2207,10 @@ function runAgent() {
 
             const indexedToolCalls = toolCalls.map((tc, tcIdx) => ({
               ...tc,
-              acpId: `call_oxta_${iter + 1}_${tcIdx + 1}_${NodeCrypto.randomUUID().slice(0, 6)}`,
+              previewIndex: live.match(tcIdx, tc.name) ? tcIdx : undefined,
+              acpId:
+                live.match(tcIdx, tc.name) ??
+                `call_oxta_${iter + 1}_${tcIdx + 1}_${NodeCrypto.randomUUID().slice(0, 6)}`,
             }));
 
             session.messages.push({
@@ -1933,7 +2263,8 @@ function runAgent() {
                   ? `${tc.name}: ${String(parsedInput.command).slice(0, 60)}`
                   : tc.name;
               sendUpdate(sessionId, {
-                sessionUpdate: "tool_call",
+                sessionUpdate: tc.previewIndex === undefined ? "tool_call" : "tool_call_update",
+                ...(tc.previewIndex === undefined ? {} : { rawOutput: null }),
                 toolCallId: tc.acpId,
                 title,
                 kind: toolKind(tc.name),
@@ -1946,11 +2277,16 @@ function runAgent() {
                 tc.name,
                 tc.arguments,
                 controller.signal,
+                tc.createOnly === true,
               );
               if (result.ok && result.diff && result.locationPath) {
                 sendText(
                   sessionId,
-                  "\n\nArquivo verificado em\n\n    " + result.locationPath + "\n\n",
+                  "\n\nArquivo verificado em [" +
+                    result.locationPath.replace(/[[\]`*_<>]/g, "\\$&") +
+                    "](<" +
+                    NodeURL.pathToFileURL(result.locationPath).href +
+                    ">)\n\n",
                 );
               }
               const updateContent = result.diff
@@ -1963,6 +2299,7 @@ function runAgent() {
                 content: updateContent,
                 ...(result.locationPath ? { locations: [{ path: result.locationPath }] } : {}),
               });
+              if (tc.previewIndex !== undefined) live.delivered(tc.previewIndex);
               if (result.ok && result.htmlPreview && findT3McpServer(session)) {
                 const rendered = await emitInlineHtmlRender(
                   sessionId,
@@ -1988,6 +2325,7 @@ function runAgent() {
           }
           throw err;
         } finally {
+          live?.close(controller.signal.aborted ? "Geração cancelada." : undefined);
           session.cancel = undefined;
         }
       }
@@ -1996,14 +2334,7 @@ function runAgent() {
         const session = sessions.get(sessionId);
         session?.cancel?.();
         sessions.delete(sessionId);
-        if (session?.model === "oxta-compact") {
-          await fetch(`${DEFAULT_DAEMON_URL}/api/sessions/clear`, {
-            method: "POST",
-            headers: { "content-type": "application/json", "X-Oxta-Owner": cacheOwner },
-            body: JSON.stringify({ session_id: session.cacheId }),
-            signal: AbortSignal.timeout(1500),
-          }).catch(() => undefined);
-        }
+        await clearCache(session);
         return {};
       }
       default:

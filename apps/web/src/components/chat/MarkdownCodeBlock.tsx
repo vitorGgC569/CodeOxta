@@ -4,6 +4,7 @@ import { PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { toHtml } from "hast-util-to-html";
 import React, { use, useEffect, useState, type ReactNode } from "react";
 
+import { saveCode } from "./saveCode";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import type { DiffThemeName } from "../../lib/diffRendering";
@@ -196,6 +197,45 @@ export function MarkdownCodeBlock({
     // make the rendered command differ from what the terminal would receive.
     !/[\p{Cc}\p{Cf}]/u.test(code.slice(0, -1));
 
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "download" | "error">(
+    "idle",
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the feedback timer until the next save or unmount.
+  useEffect(() => {
+    if (saveState === "idle" || saveState === "saving") return;
+    const id = window.setTimeout(() => setSaveState("idle"), 3000);
+    return () => window.clearTimeout(id);
+  }, [saveState]);
+  const saveButton =
+    !isStreaming && command.length > 0 ? (
+      <Button
+        type="button"
+        variant="ghost-muted"
+        size="xs"
+        disabled={saveState === "saving"}
+        onClick={async () => {
+          setSaveState("saving");
+          try {
+            setSaveState(await saveCode(code, canPreview ? "html" : language));
+          } catch (error) {
+            setSaveState(error instanceof Error && error.name === "AbortError" ? "idle" : "error");
+          }
+        }}
+      >
+        <span aria-live="polite">
+          {saveState === "error"
+            ? gt`Falha ao salvar`
+            : saveState === "saved"
+              ? gt`Salvo`
+              : saveState === "saving"
+                ? gt`Salvando…`
+                : saveState === "download"
+                  ? gt`Download iniciado`
+                  : gt`Salvar como`}
+        </span>
+      </Button>
+    ) : null;
+
   const handleCopy = () => copyToClipboard(code.endsWith("\n") ? code.slice(0, -1) : code);
 
   const copyButton = (
@@ -220,6 +260,7 @@ export function MarkdownCodeBlock({
       <div className="my-[0.65rem] border border-transparent" data-language={language}>
         <div className="flex items-center justify-end gap-0.5 pt-1.5 pr-1.5 select-none">
           {viewToggle}
+          {saveButton}
           {copyButton}
         </div>
         {children}
@@ -289,6 +330,7 @@ export function MarkdownCodeBlock({
             </SharedTooltipTrigger>
           ) : null}
           {viewToggle}
+          {saveButton}
           {copyButton}
         </span>
       }

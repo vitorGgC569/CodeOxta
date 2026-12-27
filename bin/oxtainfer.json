@@ -1,10 +1,10 @@
 {
     "service":  "oxtainfer",
-    "version":  "0.1.19",
+    "version":  "0.1.21",
     "api":  1,
     "channel":  "stable",
     "platform":  "win32-x64",
     "file":  "oxtainfer-cli.exe",
-    "bytes":  9654272,
-    "sha256":  "062f3ad95937b90d7d81c4a84e39ee3ada32f2d5e566f08dfd27c600c3b9f0c5"
+    "bytes":  9686016,
+    "sha256":  "07d642b52316098f827b7cb886364420b7996203047b5bfd5cde0e9250898916"
 }

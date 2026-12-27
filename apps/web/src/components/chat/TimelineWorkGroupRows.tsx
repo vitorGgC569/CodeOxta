@@ -1,3 +1,4 @@
+import { OxtaWritePreview, isOxtaPreview } from "./OxtaWritePreview";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import {
   type WorkEntryIconName,
@@ -718,6 +719,20 @@ export function LiveWorkEntryTimelineRow({
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
   const item = row.entry.projectedItem?.item;
+  if (
+    row.active &&
+    item?.type === "dynamic_tool" &&
+    item.toolName === "Gerando código" &&
+    isOxtaPreview(item.input)
+  ) {
+    return (
+      <OxtaWritePreview
+        key={item.id}
+        preview={item.input}
+        onInterrupt={ctx.onInterruptGeneration ?? null}
+      />
+    );
+  }
   const pendingApproval =
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;

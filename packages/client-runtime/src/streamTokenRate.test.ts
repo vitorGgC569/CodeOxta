@@ -8,6 +8,12 @@ import {
 } from "./streamTokenRate.ts";
 
 describe("streamTokenRate", () => {
+  it("excludes legacy tool heartbeats from visible token estimates", () => {
+    expect(
+      estimateTokenCount("Preparando ferramenta (0.0 KB)...\nPreparando write_file (0.4 KB)...\n"),
+    ).toBe(0);
+  });
+
   it("returns empty string before any tokens arrive", () => {
     const key = "test-empty";
     clearStreamTokenProgress(key);

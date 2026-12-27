@@ -20,7 +20,8 @@ export function StreamTokenRateBadge({
     <span
       ref={tickTextContent((nowMs) => {
         recordStreamTokenProgress(trackKey, text, nowMs);
-        return formatStreamTokenRate(trackKey, nowMs);
+        const estimate = formatStreamTokenRate(trackKey, nowMs);
+        return estimate ? "≈ " + estimate : "";
       }, active)}
       className={cn(
         "shrink-0 font-mono text-2xs font-normal text-muted-foreground/65 tabular-nums empty:hidden",

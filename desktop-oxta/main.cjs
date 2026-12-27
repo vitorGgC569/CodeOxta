@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain } = require("electron");
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -1162,6 +1162,48 @@ function createMainWindow(targetUrl) {
     mainWin = null;
   });
 
+  const owner = mainWin;
+  const origin = new URL(targetUrl).origin;
+  let savingCode = false;
+  ipcMain.removeHandler("oxta-save-code");
+  ipcMain.handle("oxta-save-code", async (event, name, code) => {
+    if (
+      owner.isDestroyed() ||
+      event.sender !== owner.webContents ||
+      event.senderFrame !== owner.webContents.mainFrame ||
+      !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin) ||
+      new URL(owner.webContents.getURL()).origin !== origin ||
+      typeof code !== "string" ||
+      !code.length ||
+      Buffer.byteLength(code) > 16 * 1024 * 1024 ||
+      typeof name !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,64}\.[a-z0-9]{1,12}$/.test(name) ||
+      savingCode
+    )
+      throw new Error("Não foi possível abrir a janela de gravação.");
+    savingCode = true;
+    try {
+      const { canceled, filePath } = await dialog.showSaveDialog(owner, {
+        title: "Salvar como",
+        defaultPath: name,
+        properties: ["showOverwriteConfirmation"],
+      });
+      if (canceled || !filePath) return false;
+      const bytes = Buffer.from(code, "utf8");
+      const tmp = path.join(path.dirname(filePath), ".oxta-" + require("node:crypto").randomUUID());
+      await fs.promises.writeFile(tmp, bytes, { flag: "wx" });
+      try {
+        await fs.promises.rename(tmp, filePath);
+      } finally {
+        await fs.promises.unlink(tmp).catch(() => {});
+      }
+      if (!(await fs.promises.readFile(filePath)).equals(bytes))
+        throw new Error("O conteúdo gravado não confere.");
+      return true;
+    } finally {
+      savingCode = false;
+    }
+  });
   voice.bind(mainWin, targetUrl, OXTA_BIN);
   mainWin.loadURL(targetUrl);
 

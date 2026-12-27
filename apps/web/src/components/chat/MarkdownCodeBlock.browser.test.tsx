@@ -85,3 +85,29 @@ it("only previews an opted-in HTML snapshot and restores its source", async () =
   await screen.rerender(block(code, false, "js"));
   expect(preview.query()).toBeNull();
 });
+
+it("saves the exact completed code only on explicit action", async () => {
+  await ensureClientSettingsHydrated();
+  const code = "<!doctype html>\n<html>ação 🍊</html>\n";
+  const save = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("oxtaSaveCode", save);
+  try {
+    await using screen = await render(
+      <MarkdownCodeBlock
+        code={code}
+        language="html"
+        fenceTitle="../other.html"
+        theme="light"
+        isStreaming={false}
+      >
+        <pre>{code}</pre>
+      </MarkdownCodeBlock>,
+      { router: false },
+    );
+    expect(save).not.toHaveBeenCalled();
+    await screen.getByRole("button", { name: "Salvar como" }).click();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledWith("index.html", code));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

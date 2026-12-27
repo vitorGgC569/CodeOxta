@@ -165,3 +165,12 @@ if (process.isMainFrame)
       return () => listeners.delete(listener);
     },
   });
+
+// A trusted toolbar click may request a dialog, never choose a destination.
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld("oxtaSaveCode", (name, code) => {
+    if (!activated) return Promise.reject(new Error("Use o botão Salvar como."));
+    activated = false;
+    return ipcRenderer.invoke("oxta-save-code", name, code);
+  });
+}
