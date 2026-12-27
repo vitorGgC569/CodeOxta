@@ -270,6 +270,9 @@ export function makeAssistantStreamingFilter(
     if (isBrowserComplete(message)) return { delivered: null, key, track: null };
     if (!message.streaming) return { delivered: event, key, track: null };
     if (mode === "turn") return { delivered: null };
+    // ACP already coalesces deltas every 50 ms. Local continuous output can
+    // reach EOS without ever pausing or starting a new paragraph.
+    if (event.driver === "oxtainfer") return { delivered: event, key, track: null };
     const previous = tracks.get(key);
     const delivered = previous?.text ?? "";
     const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({

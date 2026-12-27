@@ -29,6 +29,12 @@ const OXTAINFER_MODEL_CAPABILITIES = createModelCapabilities({
   optionDescriptors: [OXTAINFER_THINKING_OPTION],
 });
 
+const DIRECT_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
+const capabilitiesFor = (id: string) =>
+  ["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id)
+    ? DIRECT_CAPABILITIES
+    : OXTAINFER_MODEL_CAPABILITIES;
+
 const oxtaPresentation = {
   displayName: "OxtaInfer",
   showInteractionModeToggle: false,
@@ -124,14 +130,12 @@ const buildModels = (
       ? liveModels.map((m) => {
           const fallback = OXTAINFER_DEFAULT_CATALOG.find((c) => c.id === m.id);
           const baseLabel = fallback?.label ?? m.label ?? m.id;
-          const suffix =
-            m.active && m.phase === "ready" ? " · Pronto" : m.installed ? "" : " · Auto-download";
           return {
             slug: m.id,
-            name: `${baseLabel}${suffix}`,
+            name: baseLabel,
             isCustom: false,
             isDefault: m.is_default === true || m.id === "qwen4-35b-a3b",
-            capabilities: OXTAINFER_MODEL_CAPABILITIES,
+            capabilities: capabilitiesFor(m.id),
           };
         })
       : OXTAINFER_DEFAULT_CATALOG.map((m) => ({
@@ -139,7 +143,7 @@ const buildModels = (
           name: m.label,
           isCustom: false,
           isDefault: m.isDefault,
-          capabilities: OXTAINFER_MODEL_CAPABILITIES,
+          capabilities: capabilitiesFor(m.id),
         }));
 
   return providerModelsFromSettings(

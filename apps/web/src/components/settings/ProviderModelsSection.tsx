@@ -468,6 +468,7 @@ export function ProviderModelsSection({
                   </div>
                 )}
                 <ProviderModelRow
+                  labelOnly={driverKind === "oxtainfer" && !model.isCustom}
                   model={model}
                   isHidden={row.hidden}
                   isFavorite={group === "favorite"}
@@ -531,6 +532,7 @@ const REVEALED_ON_ROW =
   "opacity-0 group-hover/model:opacity-100 group-has-[:focus-visible]/model:opacity-100 pointer-coarse:opacity-100";
 
 const ProviderModelRow = memo(function ProviderModelRow({
+  labelOnly,
   model,
   isHidden,
   isFavorite,
@@ -547,6 +549,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
   onToggleEdit,
   onRemove,
 }: {
+  readonly labelOnly: boolean;
   readonly model: ServerProviderModel;
   readonly isHidden: boolean;
   readonly isFavorite: boolean;
@@ -585,7 +588,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
             className="flex min-w-0 flex-1 flex-col rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[28rem]/models:flex-row @min-[28rem]/models:items-baseline @min-[28rem]/models:gap-2"
           />
         }
-        label={<span className="select-all">{model.slug}</span>}
+        label={<span className="select-all">{labelOnly ? model.name : model.slug}</span>}
         variant="code"
         align="start"
         selectable
@@ -607,7 +610,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
           ) : null}
         </span>
         {/* A narrow row wraps the slug. A wide one cuts it before the name: the tooltip has it. */}
-        {slugRepeatsName(model) ? null : (
+        {labelOnly || slugRepeatsName(model) ? null : (
           <code className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere] @min-[28rem]/models:shrink-99 @min-[28rem]/models:truncate">
             {model.slug}
           </code>

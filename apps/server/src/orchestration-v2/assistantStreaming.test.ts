@@ -260,3 +260,20 @@ it.each(paragraphCases)(
     }
   },
 );
+
+it("streams local ACP snapshots without waiting for whitespace or idle", () => {
+  const driver = ProviderDriverKind.make("oxtainfer");
+  const filter = makeAssistantStreamingFilter("paragraph");
+  for (const item of [snapshot, reasoning]) {
+    for (const [i, text] of ["O", "Op", "Opa!", "Opa! Tudo bem?"].entries()) {
+      const event = { ...item("m", text, true), driver };
+      assert.isFalse(filter.holds(event, i * 50));
+      assert.equal(shown(filter.filter(event, i * 50)), text);
+    }
+    assert.equal(filter.nextIdleFlushAt(), null);
+    assert.isNull(filter.filter({ ...item("m", "::browser-complete", true), driver }, 250));
+    const turn = makeAssistantStreamingFilter("turn");
+    assert.isNull(turn.filter({ ...item("m", "Opa", true), driver }, 0));
+    assert.equal(shown(turn.filter({ ...item("m", "Opa!", false), driver }, 50)), "Opa!");
+  }
+});

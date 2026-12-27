@@ -133,7 +133,8 @@ import {
 } from "./chat/threadSelections";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
-import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
+import { FolderOpenIcon } from "lucide-react";
+import { canMoveThreadWorkspaceAtom, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
@@ -227,7 +228,7 @@ import {
 import { type LegendListRef } from "@legendapp/list/react";
 import { useThreadChatGitStatus, useWorkspaceVisit } from "../hooks/useWorkspaceRevision";
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
-import { isCommandPaletteOpen } from "../commandPaletteBus";
+import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useTheme } from "../hooks/useTheme";
 import { copyActiveReference } from "../lib/copyThreadReference";
 import { subscribeSnapShotComposerFocus } from "../lib/desktopSnapShot";
@@ -4496,6 +4497,84 @@ export default function ChatView(props: ChatViewProps) {
                         "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
                     )}
                   >
+                    {!embedded && !poppedOut && composerMounted && (
+                      <div className="flex min-w-0 items-center gap-2 px-2 pb-1.5 text-xs text-muted-foreground">
+                        <button
+                          type="button"
+                          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                          disabled={
+                            isSendBusy ||
+                            phase === "running" ||
+                            phase === "connecting" ||
+                            (isServerThread &&
+                              (!canMoveWorkspace ||
+                                !canOperateThread ||
+                                !activeThreadRef ||
+                                activeThreadShell?.archivedAt !== null ||
+                                activeThreadShell.lineage.relationshipToParent === "subagent" ||
+                                !threadCanStartHandoff(activeThreadShell.handoff)))
+                          }
+                          onClick={() => {
+                            if (!isServerThread)
+                              openCommandPalette({ open: "add-project", draftId });
+                            else if (activeThreadRef)
+                              openThreadWorkspaceDialog(activeThreadRef, "directory");
+                          }}
+                          aria-description={gt`Escolha onde esta conversa lê e salva arquivos. Arquivos existentes permanecem na pasta anterior.`}
+                        >
+                          <FolderOpenIcon className="size-3.5" />
+                          {activeProjectIsScratch || !workspacePath
+                            ? gt`Escolher pasta`
+                            : gt`Trocar pasta`}
+                        </button>
+                        <span dir="ltr" className="min-w-0 truncate" aria-label={workspacePath}>
+                          {activeProjectIsScratch && (!isServerThread || !activeThread.worktreePath)
+                            ? gt`Sem projeto · pasta temporária`
+                            : workspacePath}
+                        </span>
+                        {selectedProvider === "oxtainfer" && isServerThread && (
+                          <div className="ml-auto flex shrink-0 items-center gap-2">
+                            {activeContextWindow?.maxTokens &&
+                            activeContextWindow.usedTokens != null ? (
+                              <span
+                                className={
+                                  (activeContextWindow.usedPercentage ?? 0) >= 80
+                                    ? "text-warning"
+                                    : ""
+                                }
+                                aria-description={gt`Tokens ocupados na última medição, incluindo entrada e resposta. A resposta tem um limite próprio.`}
+                              >
+                                {activeContextWindow.usedTokens.toLocaleString("pt-BR")} /{" "}
+                                {activeContextWindow.maxTokens.toLocaleString("pt-BR")}
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="rounded-md border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
+                              disabled={
+                                isSendBusy ||
+                                !canOperateThread ||
+                                phase === "running" ||
+                                phase === "connecting" ||
+                                !!missingWorkspace
+                              }
+                              aria-description={gt`Envia um novo turno com o pedido e os trechos recentes. O histórico visível permanece intacto.`}
+                              onClick={() =>
+                                void sendAppMessageStable("Compactar e continuar").catch((error) =>
+                                  toastManager.add({
+                                    type: "error",
+                                    title: gt`Não foi possível continuar`,
+                                    description: String(error),
+                                  }),
+                                )
+                              }
+                            >
+                              {gt`Compactar e continuar`}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}

@@ -4,6 +4,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
 import { VoiceInputSetup } from "./VoiceInputSetup";
+import { OxtaVoice, hasOxtaVoice } from "./OxtaVoice";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
@@ -2537,7 +2538,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [...composerImages, ...composerFiles].map((attachment) => attachment.id),
   );
   // The pending Submit button follows the answer's own blockers, matching submitComposer.
+  const [transcribing, setTranscribing] = useState(false);
   const primaryActionSendDisabledReason =
+    (transcribing ? "Pare o microfone para enviar" : null) ??
     (activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
     (speechInput.preparing ? gt`Preparing voice input` : null);
   const primaryActionEnvironmentUnavailable =
@@ -3017,6 +3020,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       staysInThread: followsUp && (isFollowUpDraft(composerDraftTarget) || threadOwesWork()),
     };
   };
+  const quickVoice = useRef(false);
+  const setVoiceBusy = useStableCallback((active: boolean) => {
+    quickVoice.current = active;
+    setTranscribing(active);
+  });
   const submitComposer = (
     event?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -3030,6 +3038,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   ) => {
     const sendIntent = options?.staysInThread ? "foreground" : submissionIntent;
+    if (quickVoice.current) {
+      event?.preventDefault();
+      return false;
+    }
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
       const queuedOwnerKey = attachmentTargetKey;
@@ -5587,7 +5599,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechControls}
+                    <OxtaVoice
+                      key={attachmentTargetKey}
+                      onTranscribing={setVoiceBusy}
+                      busy={Boolean(
+                        !acceptsComposerText || voiceInputActive || speechInput.busyElsewhere,
+                      )}
+                      insert={insertComposerTextAtEndStable}
+                    />
+                    {!hasOxtaVoice && speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

@@ -58,6 +58,8 @@ New-Item -ItemType Directory -Force -Path $StageDir, $OutDir | Out-Null
 Copy-Item -Force (Join-Path $DesktopDir "package.json") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "main.cjs") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "engine-updates.cjs") $StageDir
+Copy-Item -Force (Join-Path $DesktopDir "voice.cjs") $StageDir
+Copy-Item -Force (Join-Path $DesktopDir "voice-preload.cjs") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "splash.html") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "afterPack.cjs") $StageDir
 if (Test-Path (Join-Path $DesktopDir "assets")) {
@@ -72,7 +74,7 @@ $BuilderConfig = @{
     directories = @{
         output = $OutDir
     }
-    files = @("package.json", "main.cjs", "engine-updates.cjs", "splash.html", "assets/**/*")
+    files = @("package.json", "main.cjs", "engine-updates.cjs", "voice.cjs", "voice-preload.cjs", "splash.html", "assets/**/*")
     extraResources = @(
         @{
             from = $PortableDir

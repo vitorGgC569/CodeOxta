@@ -1,4 +1,5 @@
-import { useGT } from "gt-react";
+import { pullRequestArtifactDocument } from "@t3tools/shared/pullRequestArtifact";
+import { T, useGT } from "gt-react";
 import { PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { toHtml } from "hast-util-to-html";
 import React, { use, useEffect, useState, type ReactNode } from "react";
@@ -170,6 +171,16 @@ export function MarkdownCodeBlock({
   });
   const defaultWrapped = useClientSettings((settings) => settings.wordWrap);
   const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  // Only run the exact document the user chose, never a changing stream.
+  const [previewCode, setPreviewCode] = useState<string | null>(null);
+  const canPreview =
+    !isStreaming &&
+    !diagram &&
+    code.trim().length > 0 &&
+    (/^(?:html|htm)$/i.test(language) ||
+      (/^(?:text|plaintext|)$/i.test(language) &&
+        /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(code)));
+  const preview = canPreview && previewCode === code;
   const wrapped = wrapOverride ?? defaultWrapped;
   const wrapLabel = wrapped ? gt`Disable line wrap` : gt`Wrap lines`;
   const copyLabel = copied ? gt`Copied` : gt`Copy code`;
@@ -234,7 +245,17 @@ export function MarkdownCodeBlock({
           role="toolbar"
           aria-label={gt`Code block actions`}
         >
-          {canWrap ? (
+          {canPreview ? (
+            <Button
+              type="button"
+              variant={preview ? "secondary" : "ghost-muted"}
+              size="xs"
+              onClick={() => setPreviewCode(preview ? null : code)}
+            >
+              {preview ? <T>Code</T> : <T>Preview</T>}
+            </Button>
+          ) : null}
+          {canWrap && !preview ? (
             <SharedTooltipTrigger
               label={wrapLabel}
               render={
@@ -272,7 +293,17 @@ export function MarkdownCodeBlock({
         </span>
       }
     >
-      {children}
+      {preview ? (
+        <iframe
+          title={fenceTitle || "HTML"}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          srcDoc={pullRequestArtifactDocument(code, true)}
+          className="block h-[60dvh] w-full border-0 bg-white"
+        />
+      ) : (
+        children
+      )}
     </MarkdownCodeBlockFrame>
   );
 }

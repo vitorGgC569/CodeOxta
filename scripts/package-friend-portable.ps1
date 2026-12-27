@@ -1,5 +1,6 @@
-param(
+﻿param(
     [switch]$SkipZip,
+    [switch]$IncludeCompact,
     [string]$OutputRoot,
     [string]$ServerBuild,
     [string]$DependencyRoot
@@ -41,9 +42,31 @@ if (Test-Path -LiteralPath $Stage) {
 }
 New-Item -ItemType Directory -Force -Path "$Stage\runtime", "$Stage\bin", "$Stage\apps\server\dist", "$Stage\packages\provider-oxtainfer\src\server", "$Stage\models" | Out-Null
 
+# Optional private offline package. Never include local weights in public builds by default.
+if ($IncludeCompact) {
+    $compact = Join-Path $env:LOCALAPPDATA "OxtaInfer\models\oxta-compact"
+    $destination = Join-Path $Stage "models\oxta-compact"
+    New-Item -ItemType Directory -Path $destination | Out-Null
+    $pins = @{
+        "i1-folded.oxtapack" = "f4839d3afbe27059208cd7c59025a455e175fa01b975e4932400e06a64ac230e"
+        "tokenizer.json" = "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"
+    }
+    foreach ($name in $pins.Keys) {
+        Copy-Item -LiteralPath (Join-Path $compact $name) -Destination $destination
+        if ((Get-FileHash -LiteralPath (Join-Path $destination $name)).Hash -ne $pins[$name]) {
+            throw "Invalid OXTA Compact package"
+        }
+    }
+}
+
+Copy-Item -LiteralPath "$RepoRoot\LICENSE", "$RepoRoot\scripts\model-storage.cjs" -Destination $Stage
+
 # 1. Embedded Node.js runtime (zero Node installation needed)
 Copy-Item -Force $NodeSrc "$Stage\runtime\node.exe"
 
+& "$PSScriptRoot\package-voice.ps1" -Stage $Stage
+Copy-Item -LiteralPath "$RepoRoot\THIRD_PARTY_OXTA.md" -Destination $Stage
+Copy-Item -LiteralPath "$RepoRoot\desktop-oxta\voice-model-license.txt" -Destination "$Stage\voice"
 # 2. Verified runtime and signed manifest
 Copy-Item -LiteralPath $OxtaBin, "$RepoRoot\bin\oxtainfer.json", "$RepoRoot\bin\oxtainfer.sig" -Destination "$Stage\bin"
 & $NodeSrc $Verifier "$Stage\bin" --package
@@ -123,7 +146,7 @@ if "%APP_ROOT:~-1%"=="\" set "APP_ROOT=%APP_ROOT:~0,-1%"
 set "OXTAINFER_APP_ROOT=%APP_ROOT%"
 
 echo ========================================================
-echo   CodeOxta - OxtaInfer Local (Qwen4-35B-A3B padrao)
+echo   CodeOxta - OxtaInfer Local (OXTA Native padrao)
 echo ========================================================
 
 set "NODE_EXE=%APP_ROOT%\runtime\node.exe"
@@ -148,6 +171,7 @@ set "VERIFIER=%APP_ROOT%\packages\provider-oxtainfer\src\server\verify-engine.cj
 echo [1/2] Verificando OxtaInfer Daemon em http://127.0.0.1:8080 ...
 powershell -NoProfile -Command "try { Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/status' -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }"
 if %errorlevel% neq 0 (
+  "%NODE_EXE%" "%APP_ROOT%\model-storage.cjs"
   echo       Iniciando daemon (log: %DAEMON_LOG%)...
   start "OxtaInfer Daemon" /MIN cmd /c ""%OXTA_BIN%" daemon --host 127.0.0.1 --port 8080 >> "%DAEMON_LOG%" 2>&1"
   timeout /t 2 /nobreak >nul
@@ -165,24 +189,24 @@ pause
 $ChatLeveBat = @'
 @echo off
 setlocal EnableExtensions
-title OxtaInfer - Modo Chat Leve GTX 970 (Qwen4-35B-A3B)
+title OxtaInfer - Modo Chat Leve GTX 970 (OXTA Classic)
 cd /d "%~dp0"
 
 set "APP_ROOT=%~dp0"
 if "%APP_ROOT:~-1%"=="\" set "APP_ROOT=%APP_ROOT:~0,-1%"
-set "SHARD1=Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+set "SHARD1=oxta-classic-00001-of-00002.gguf"
 
 set "GGUF=%~1"
-if "%GGUF%"=="" if exist "%APP_ROOT%\models\qwen4-35b-a3b\%SHARD1%" set "GGUF=%APP_ROOT%\models\qwen4-35b-a3b\%SHARD1%"
+if "%GGUF%"=="" if exist "%APP_ROOT%\models\oxta-classic\%SHARD1%" set "GGUF=%APP_ROOT%\models\oxta-classic\%SHARD1%"
 if "%GGUF%"=="" if exist "%APP_ROOT%\models\%SHARD1%" set "GGUF=%APP_ROOT%\models\%SHARD1%"
-if "%GGUF%"=="" if exist "%LOCALAPPDATA%\OxtaInfer\models\qwen4-35b-a3b\%SHARD1%" set "GGUF=%LOCALAPPDATA%\OxtaInfer\models\qwen4-35b-a3b\%SHARD1%"
+if "%GGUF%"=="" if exist "%LOCALAPPDATA%\OxtaInfer\models\oxta-classic\%SHARD1%" set "GGUF=%LOCALAPPDATA%\OxtaInfer\models\oxta-classic\%SHARD1%"
 if "%GGUF%"=="" if exist "%LOCALAPPDATA%\OxtaInfer\models\%SHARD1%" set "GGUF=%LOCALAPPDATA%\OxtaInfer\models\%SHARD1%"
 
 if "%GGUF%"=="" (
-  echo [AVISO] Shards do Qwen4-35B-A3B nao encontrados!
-  echo Execute primeiro Baixar-Qwen4-Agora.bat ou coloque os 2 arquivos .gguf em:
-  echo   %APP_ROOT%\models\qwen4-35b-a3b\
-  echo   ou %LOCALAPPDATA%\OxtaInfer\models\qwen4-35b-a3b\
+  echo [AVISO] Shards do OXTA Classic nao encontrados!
+  echo Execute primeiro Baixar-OXTA-Classic.bat ou coloque os 2 arquivos .gguf em:
+  echo   %APP_ROOT%\models\oxta-classic\
+  echo   ou %LOCALAPPDATA%\OxtaInfer\models\oxta-classic\
   echo.
   echo Tambem e possivel arrastar o shard 00001 sobre este .bat.
   pause
@@ -211,19 +235,19 @@ pause
 $DownloadBat = @'
 @echo off
 setlocal EnableExtensions
-title OxtaInfer - Baixar Qwen4-35B-A3B (UD-IQ3_XXS)
+title OxtaInfer - Baixar OXTA Classic
 cd /d "%~dp0"
 
-set "DEST=%LOCALAPPDATA%\OxtaInfer\models\qwen4-35b-a3b"
+set "DEST=%LOCALAPPDATA%\OxtaInfer\models\oxta-classic"
 if not exist "%DEST%" mkdir "%DEST%"
 
-set "S1=Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
-set "S2=Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf"
-set "U1=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/%S1%"
-set "U2=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/%S2%"
+set "S1=oxta-classic-00001-of-00002.gguf"
+set "S2=oxta-classic-00002-of-00002.gguf"
+set "U1=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+set "U2=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf"
 
 echo ================================================================
-echo   Download retomavel - Qwen4-35B-A3B-UD-IQ3_XXS (~26,76 GiB)
+echo   Download retomavel - OXTA Classic (~26,76 GiB)
 echo   Destino: %DEST%
 echo   Voce pode fechar e reabrir a qualquer momento para continuar.
 echo ================================================================
@@ -279,7 +303,7 @@ $Readme = @'
 -------------
 - Driver NVIDIA R580+ (com suporte Vulkan 1.3) para GTX 970.
   (Em GPUs AMD RX 6000/7000+, use Adrenalin atualizado.)
-- 32 GiB DDR5 recomendados para o modelo Qwen4-35B-A3B.
+- 32 GiB DDR5 recomendados para o modelo OXTA Classic.
 - Dica importante: feche jogos, abas pesadas do navegador e outros
   servidores LLM (Ollama / llama-server) para manter a VRAM e o page
   cache do Windows livres.
@@ -294,7 +318,7 @@ O diagnostico mostra a GPU, a memoria disponivel e os modelos instalados.
 3. BAIXAR O MODELO PRINCIPAL (OPCIONAL ANTES DE ABRIR)
 ------------------------------------------------------
 Voce tem duas opcoes:
-  A) Clicar em Baixar-Qwen4-Agora.bat (retomavel, ~26,76 GiB em 2 shards).
+  A) Clicar em Baixar-OXTA-Classic.bat (retomavel, ~26,76 GiB em 2 shards).
   B) Abrir direto Iniciar-CodeOxta.bat e mandar uma mensagem (o daemon
      baixa automaticamente com progresso em % e MB/s).
 
@@ -317,7 +341,7 @@ nesta propria pasta.)
 
 5. MODELOS DISPONIVEIS NO SELETOR UNICO OXTA
 --------------------------------------------
-- qwen4-35b-a3b (Padrao), qwen3-4b, qwen3-8b e muse-glimmer-1.5-30b.
+- Escolha uma variante OXTA no aplicativo. O modo padrao e OXTA Native.
 
 6. THINKING MODE (RACIOCINIO)
 -----------------------------
@@ -336,7 +360,7 @@ $enc = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText("$Stage\Iniciar-CodeOxta.bat", ($IniciarBat -replace "`r?`n", "`r`n"), $enc)
 [System.IO.File]::WriteAllText("$Stage\Modo-Chat-Leve-GTX970.bat", ($ChatLeveBat -replace "`r?`n", "`r`n"), $enc)
 [System.IO.File]::WriteAllText("$Stage\Diagnostico-Hardware.bat", ($DoctorBat -replace "`r?`n", "`r`n"), $enc)
-[System.IO.File]::WriteAllText("$Stage\Baixar-Qwen4-Agora.bat", ($DownloadBat -replace "`r?`n", "`r`n"), $enc)
+[System.IO.File]::WriteAllText("$Stage\Baixar-OXTA-Classic.bat", ($DownloadBat -replace "`r?`n", "`r`n"), $enc)
 [System.IO.File]::WriteAllText("$Stage\LEIA-ME.txt", ($Readme -replace "`r?`n", "`r`n"), $enc)
 
 Write-Host "[OK] Staged $Stage" -ForegroundColor Green

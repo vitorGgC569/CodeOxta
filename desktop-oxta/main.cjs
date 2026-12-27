@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const pkg = require("./package.json");
+const voice = require("./voice.cjs");
 const APP_VERSION = String(pkg.version || "1.2.5");
 const GITHUB_REPO = "vitorGgC569/CodeOxta";
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -194,6 +195,14 @@ async function ensureDaemonStarted() {
     throw new Error(`Motor OxtaInfer nao encontrado em:\n${OXTA_BIN}`);
   }
   ensureLocalDirs();
+  const [major, minor, patch] = manifest.version.split(".").map(Number);
+  if (major > 0 || minor > 1 || (minor === 1 && patch >= 16)) {
+    try {
+      require(path.join(PAYLOAD_ROOT, "model-storage.cjs")).migrate(LOCAL_OXTA_DIR);
+    } catch {
+      console.warn("OXTA · Algumas pastas permaneceram no formato anterior.");
+    }
+  }
   let outFd = "ignore";
   try {
     outFd = fs.openSync(DAEMON_LOG, "a");
@@ -232,6 +241,67 @@ async function ensureDaemonStarted() {
   throw new Error("OxtaInfer nao iniciou em 15 segundos.");
 }
 
+// The PC always owns the same server and data directory. Only its client
+// listener may opt into the upstream LAN policy. The inference daemon stays local.
+const pairingPreference = () => path.join(app.getPath("userData"), "private-network.json");
+function privateNetworkEnabled() {
+  if (SMOKE_TEST) return false;
+  try {
+    return JSON.parse(fs.readFileSync(pairingPreference(), "utf8")).enabled === true;
+  } catch {
+    return false;
+  }
+}
+function desktopPairingUrl(raw) {
+  const url = new URL(raw);
+  if (
+    url.protocol !== "http:" ||
+    url.port !== String(SERVER_PORT) ||
+    url.pathname !== "/pair" ||
+    !new URLSearchParams(url.hash.slice(1)).has("token")
+  )
+    return null;
+  // Never navigate Electron to the advertised LAN origin with the host credential.
+  return `http://127.0.0.1:${SERVER_PORT}/pair${url.hash}`;
+}
+async function changePrivateNetwork() {
+  if (!serverProc) {
+    await dialog.showMessageBox(mainWin, {
+      message:
+        "O servidor atual foi iniciado fora do aplicativo. Altere o acesso no servidor central.",
+    });
+    return;
+  }
+  const enable = !privateNetworkEnabled();
+  const answer = await dialog.showMessageBox(mainWin, {
+    type: "question",
+    title: "CodeOxta · Celular",
+    message: enable
+      ? "Ativar acesso pela rede privada e reiniciar?"
+      : "Desativar o acesso pela rede e reiniciar?",
+    detail:
+      (enable
+        ? "Use apenas uma rede de confiança. A conexão local usa HTTP sem criptografia. Um dispositivo pareado pode executar tarefas neste PC. Depois de reiniciar, abra Celular → Parear dispositivo e escaneie o QR no T3 Code."
+        : "Para remover também a autorização de um celular, revogue o acesso em Dispositivos vinculados.") +
+      "\n\nConclua as tarefas em andamento antes de reiniciar.",
+    buttons: ["Cancelar", "Reiniciar agora"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (answer.response !== 1) return;
+  fs.writeFileSync(pairingPreference(), JSON.stringify({ enabled: enable }), { flush: true });
+  app.relaunch();
+  app.quit();
+}
+function openMobileSettings(pair) {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  const target = new URL("/settings/access", `http://127.0.0.1:${SERVER_PORT}`);
+  if (pair) target.hash = "create-pairing-link";
+  void mainWin
+    .loadURL(target.href)
+    .catch(() => dialog.showErrorBox("CodeOxta", "Não foi possível abrir os dispositivos."));
+}
+
 async function startCodeOxtaServer() {
   if (!fs.existsSync(NODE_EXE)) {
     throw new Error(`Runtime Node.js nao encontrado em:\n${NODE_EXE}`);
@@ -248,8 +318,7 @@ async function startCodeOxtaServer() {
   const args = [
     SERVER_ENTRY,
     "serve",
-    "--host",
-    "127.0.0.1",
+    ...(privateNetworkEnabled() ? ["--mode", "web", "--lan"] : ["--host", "127.0.0.1"]),
     "--port",
     String(SERVER_PORT),
     "--no-browser",
@@ -261,26 +330,31 @@ async function startCodeOxtaServer() {
 
   let capturedPairingUrl = null;
   let stderrTail = "";
+  const serverEnv = { ...process.env };
+  // An explicit host would override the private-network filter in serve --lan.
+  delete serverEnv.T3CODE_HOST;
   serverProc = childProcess.spawn(NODE_EXE, args, {
     cwd: PAYLOAD_ROOT,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
-      ...process.env,
+      ...serverEnv,
       OXTAINFER_APP_ROOT: PAYLOAD_ROOT,
       CODEOXTA_ENGINE_DIR: path.dirname(OXTA_BIN),
       OXTAINFER_DAEMON_URL: DAEMON_URL,
     },
   });
 
-  const onStdout = (chunk) => {
-    const text = chunk.toString("utf8");
-    const match = /pairing\s*url:\s*(http:\/\/\S+)/i.exec(text);
-    if (match && match[1]) {
-      capturedPairingUrl = match[1].trim();
-    }
-  };
-  serverProc.stdout.on("data", onStdout);
+  require("node:readline")
+    .createInterface({ input: serverProc.stdout })
+    .on("line", (line) => {
+      const match = /pairing\s*url:\s*(http:\/\/\S+)/i.exec(line);
+      if (match && !capturedPairingUrl) {
+        try {
+          capturedPairingUrl = desktopPairingUrl(match[1]);
+        } catch {}
+      }
+    });
   serverProc.stderr.on("data", (chunk) => {
     stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
   });
@@ -294,7 +368,7 @@ async function startCodeOxtaServer() {
   while (Date.now() < deadline && !isQuitting) {
     if (exitCode !== null) {
       throw new Error(
-        `Servidor CodeOxta encerrou prematuramente (codigo ${exitCode}).\n${stderrTail}`,
+        `Servidor CodeOxta encerrou prematuramente (codigo ${exitCode}).\n${stderrTail.replace(/token=[^\s]+/gi, "token=[privado]")}`,
       );
     }
     const ready = await httpCheckReady(`http://127.0.0.1:${SERVER_PORT}/`, 1000);
@@ -389,9 +463,9 @@ async function prepareQwen4() {
   const res = await httpPostJson(`${DAEMON_URL}/api/models/prepare`, { model: "qwen4-35b-a3b" });
   dialog.showMessageBox(mainWin || undefined, {
     type: res.ok ? "info" : "warning",
-    title: "OxtaInfer - Qwen4-35B-A3B",
+    title: "OxtaInfer - OXTA Native",
     message: res.ok
-      ? "Preparacao de Qwen4-35B-A3B iniciada."
+      ? "Preparacao de OXTA Native iniciada."
       : "Nao foi possivel iniciar a preparacao do modelo.",
     detail:
       res.json?.message ||
@@ -476,8 +550,70 @@ function httpsGetJson(url, timeoutMs = 8000, redirects = 3) {
   });
 }
 
-function escapePsSingleQuote(str) {
-  return String(str).replace(/'/g, "''");
+// Electron can terminate a detached child on Windows before its first instruction.
+// Use its relaunch helper so installation starts only after the app exits.
+function scheduleDesktopUpdate(setup, version, digest) {
+  const quote = (value) => "'" + value.replace(/'/g, "''") + "'";
+  const powershell = path.join(
+    process.env.SystemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  fs.accessSync(powershell);
+  const script = path.join(path.dirname(setup), "install.ps1");
+  const lines = [
+    "$ErrorActionPreference = 'Stop'",
+    "$log = Join-Path $PSScriptRoot 'install.log'",
+    "$appExe = " + quote(process.execPath),
+    "$setup = " + quote(setup),
+    "$expected = " + quote(version),
+    "try {",
+    "  $target = [IO.Path]::GetDirectoryName($appExe)",
+    "  [IO.File]::WriteAllText($log, 'Starting ' + $expected)",
+    "  $hash = [Security.Cryptography.SHA256]::Create()",
+    "  $stream = [IO.File]::OpenRead($setup)",
+    "  try {",
+    "    $actual = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '')",
+    "    if ($actual -ne " + quote(digest) + ") { throw 'Installer SHA-256 mismatch' }",
+    '    $info = [Diagnostics.ProcessStartInfo]::new($setup, "/S /D=$target")',
+    "    $info.WorkingDirectory = $PSScriptRoot",
+    "    $info.UseShellExecute = $false",
+    "    $info.CreateNoWindow = $true",
+    "    $p = [Diagnostics.Process]::Start($info)",
+    "  } finally { $stream.Dispose(); $hash.Dispose() }",
+    "  $p.WaitForExit()",
+    '  if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }',
+    "  $installed = [Diagnostics.FileVersionInfo]::GetVersionInfo($appExe).ProductVersion",
+    '  if ($installed -ne $expected -and $installed -ne "$expected.0") { throw "Installed $installed instead of $expected" }',
+    '  [IO.File]::AppendAllText($log, "`nInstalled $installed")',
+    "  $info = [Diagnostics.ProcessStartInfo]::new($appExe)",
+    "  $info.WorkingDirectory = $target",
+    "  [void][Diagnostics.Process]::Start($info)",
+    "  try { [IO.File]::Delete($setup); [IO.File]::Delete($PSCommandPath) } catch {}",
+    "} catch {",
+    '  [IO.File]::AppendAllText($log, "`n" + $_.Exception.Message)',
+    "  [void][Reflection.Assembly]::LoadWithPartialName('PresentationFramework')",
+    '  [void][System.Windows.MessageBox]::Show("Falha ao atualizar o CodeOxta. Consulte $log", "CodeOxta")',
+    "  exit 1",
+    "}",
+  ];
+  // Windows PowerShell 5.1 requires a BOM for non-ASCII paths.
+  fs.writeFileSync(script, "\uFEFF" + lines.join("\r\n"), { flag: "wx", flush: true });
+  app.relaunch({
+    execPath: powershell,
+    args: [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-WindowStyle",
+      "Hidden",
+      "-File",
+      script,
+    ],
+  });
 }
 
 function downloadFileWithProgress(url, destPath, onProgress, redirects = 5) {
@@ -597,17 +733,22 @@ async function downloadAndInstallUpdate(setupAsset, latestVer, releaseUrl) {
     return;
   }
   const assetName = String(setupAsset.name || "");
-  if (!/^CodeOxta-Setup-[0-9A-Za-z._-]+\.exe$/i.test(assetName)) {
+  const digest = /^sha256:([a-f0-9]{64})$/i.exec(setupAsset.digest ?? "")?.[1];
+  if (
+    !digest ||
+    !/^\d+\.\d+\.\d+$/.test(latestVer) ||
+    assetName !== "CodeOxta-Setup-" + latestVer + "-x64.exe"
+  ) {
     await shell.openExternal(releaseUrl);
     return;
   }
 
-  const updateDir = path.join(os.tmpdir(), "CodeOxta-update");
-  const destPath = path.join(updateDir, path.basename(assetName));
+  let destPath;
   isUpdatingApp = true;
   let lastPct = -1;
 
   try {
+    destPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "CodeOxta-update-")), assetName);
     await downloadFileWithProgress(downloadUrl, destPath, (downloaded, total) => {
       if (!mainWin || mainWin.isDestroyed()) return;
       if (total > 0) {
@@ -645,7 +786,7 @@ async function downloadAndInstallUpdate(setupAsset, latestVer, releaseUrl) {
     }
   } catch (err) {
     try {
-      if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+      if (destPath && fs.existsSync(destPath)) fs.unlinkSync(destPath);
     } catch {}
     const { response } = await dialog.showMessageBox(mainWin || undefined, {
       type: "warning",
@@ -674,40 +815,22 @@ async function downloadAndInstallUpdate(setupAsset, latestVer, releaseUrl) {
     defaultId: 0,
     cancelId: 1,
   });
-  if (response !== 0) return;
+  if (response !== 0) {
+    fs.rmSync(destPath, { force: true });
+    return;
+  }
 
-  const installDir = path.dirname(process.execPath);
-  const appExe = process.execPath;
-  const scriptPath = path.join(updateDir, "apply-update.ps1");
-  const psLines = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `$parentPid = ${process.pid}`,
-    "$deadline = (Get-Date).AddSeconds(10)",
-    "while ((Get-Date) -lt $deadline) {",
-    "  if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }",
-    "  Start-Sleep -Milliseconds 200",
-    "}",
-    `$setupExe = '${escapePsSingleQuote(destPath)}'`,
-    `$installDir = '${escapePsSingleQuote(installDir)}'`,
-    `$appExe = '${escapePsSingleQuote(appExe)}'`,
-    'Start-Process -FilePath $setupExe -ArgumentList "/S /D=$installDir" -Wait',
-    "Start-Sleep -Milliseconds 500",
-    "if (Test-Path $appExe) { Start-Process -FilePath $appExe }",
-    "Remove-Item -Force $setupExe -ErrorAction SilentlyContinue",
-    "Remove-Item -Force $PSCommandPath -ErrorAction SilentlyContinue",
-  ];
-  fs.writeFileSync(scriptPath, psLines.join("\r\n"), "utf8");
-
-  const child = childProcess.spawn(
-    "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    },
-  );
-  child.unref();
+  try {
+    scheduleDesktopUpdate(destPath, latestVer, digest);
+  } catch (error) {
+    await dialog.showMessageBox(mainWin || undefined, {
+      type: "error",
+      title: "CodeOxta",
+      message: "Não foi possível iniciar a atualização.",
+      detail: String(error.message || error),
+    });
+    return;
+  }
 
   isQuitting = true;
   cleanupChildren();
@@ -880,8 +1003,39 @@ function buildAppMenu() {
         { label: "Diagnostico de Hardware (doctor)", click: runDoctorDialog },
         { label: "Status do Motor (GPU / VRAM)", click: () => showStatusDialog() },
         { type: "separator" },
-        { label: "Preparar / Baixar Qwen4-35B-A3B", click: () => prepareQwen4() },
+        { label: "Preparar / Baixar OXTA Native", click: () => prepareQwen4() },
         { label: "Liberar VRAM (Descarregar Modelo)", click: () => unloadModel() },
+      ],
+    },
+    {
+      label: "Celular",
+      submenu: [
+        {
+          label: privateNetworkEnabled() ? "Desativar rede privada…" : "Ativar rede privada…",
+          click: () =>
+            changePrivateNetwork().catch(() =>
+              dialog.showErrorBox("CodeOxta", "Falha ao salvar a preferência de rede."),
+            ),
+        },
+        {
+          label: "Parear dispositivo…",
+          enabled: privateNetworkEnabled(),
+          click: () => openMobileSettings(true),
+        },
+        { label: "Dispositivos vinculados…", click: () => openMobileSettings(false) },
+        { type: "separator" },
+        {
+          label: "T3 Code para Android",
+          click: () =>
+            shell.openExternal("https://play.google.com/store/apps/details?id=com.t3tools.t3code"),
+        },
+        {
+          label: "T3 Code para iPhone e iPad",
+          click: () =>
+            shell.openExternal(
+              "https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824",
+            ),
+        },
       ],
     },
     {
@@ -947,6 +1101,7 @@ function createMainWindow(targetUrl) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      ...(voice.configured ? { preload: path.join(__dirname, "voice-preload.cjs") } : {}),
     },
   });
 
@@ -977,6 +1132,7 @@ function createMainWindow(targetUrl) {
     mainWin = null;
   });
 
+  voice.bind(mainWin, targetUrl);
   mainWin.loadURL(targetUrl);
 
   if (SMOKE_TEST) {
@@ -1017,6 +1173,7 @@ function killChildSafe(proc) {
 }
 
 function cleanupChildren() {
+  voice.stop();
   if (serverProc) {
     killChildSafe(serverProc);
     serverProc = null;

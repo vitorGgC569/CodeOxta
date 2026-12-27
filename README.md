@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/vitorGgC569/CodeOxta/releases/latest">
-    <img src="./.github/readme/codeoxta-hero.png" width="100%" alt="CodeOxta running locally with Mochi mascot, 3 active chats, and Qwen3-4B generating a dark-mode HTML landing page" />
+    <img src="./.github/readme/codeoxta-hero.png" width="100%" alt="CodeOxta com OXTA Native e seleção da pasta de trabalho" />
   </a>
 </p>
 
@@ -32,20 +32,20 @@ O **CodeOxta** reúne uma interface desktop rápida e um agente de programação
 
 Veja mais detalhes técnicos e comandos de build no [Guia PT-BR](./README_OXTA.md).
 
-## Modelos disponíveis no seletor único Oxta
+## Primeiro uso
 
-| ID                     | Modelo                       | Tamanho   | Observação                                                      |
-| ---------------------- | ---------------------------- | --------- | --------------------------------------------------------------- |
-| `qwen4-35b-a3b`        | **Qwen4-35B-A3B (Padrão)**   | 26,76 GiB | MoE 35B ativo 3B (`UD-IQ3_XXS`, 2 shards)                       |
-| `qwen3-4b`             | **Qwen3-4B (Compacto)**      | 2,33 GiB  | Denso 4B `Q4_K_M` · opção de menor tamanho                      |
-| `qwen3-8b`             | Qwen3-8B (Rápido · Denso)    | 3,18 GiB  | Denso 8B `UD-IQ3_XXS` · equilíbrio entre qualidade e velocidade |
-| `muse-glimmer-1.5-30b` | Muse-Glimmer-1.5-30B (Denso) | 12,22 GiB | Denso 30B SWA+NoPE · motor Universal v3                         |
+Instale o aplicativo para Windows x64 em um computador com AVX2 e Vulkan. É preciso internet para obter os pesos no primeiro uso de cada variante. Os arquivos ficam em `%LOCALAPPDATA%\OxtaInfer\models`. O instalador inclui o motor e o runtime de ditado, sem exigir Python nem credenciais pessoais.
 
-Ao selecionar um modelo ainda não baixado, o CodeOxta faz download retomável com validação de cabeçalho `GGUF` em `%LOCALAPPDATA%\OxtaInfer\models\`.
+- OXTA Compact baixa cerca de 1,15 GiB para respostas curtas. Para trabalhar com arquivos, escolha Standard (2,33 GiB) ou Native.
+- OXTA Native e Reasoning compartilham um download de 26,76 GiB. Com 30 GiB livres adicionais, o motor tenta preparar o OxtaPack local verificado. Essa primeira conversão pode levar vários minutos e mantém os originais. Sem espaço adicional, os pesos originais continuam utilizáveis.
+- OXTA Voz no instalador desktop baixa cerca de 141 MiB. Clique no microfone, aguarde o destaque e fale. Clique novamente para finalizar o ditado em português. A transcrição usa a CPU local. O ZIP abre a versão web, com controles de áudio próprios.
+- Se uma resposta atingir seu limite, envie **Continue**. Para reduzir o contexto, use **Compactar e continuar**. A operação inicia outro turno com o pedido e os trechos recentes da sessão ativa. O histórico visível permanece disponível. Confira detalhes antigos antes de retomar uma tarefa extensa.
+
+Consulte [componentes e licenças](./THIRD_PARTY_OXTA.md).
 
 ## Thinking Mode e Ferramentas Locais
 
-- **Thinking Mode (`Off` / `Low` / `High` / `XHigh`):** modelos _thinking_ (como `qwen4-35b-a3b`) separam o raciocínio (`Thought`) da resposta final; modelos _instruct_ não-thinking (como `qwen3-4b`) respondem direto fora do `Thought`, sem desperdiçar tokens.
+- **Raciocínio** — escolha o nível disponível para a variante OXTA selecionada. Para receber uma resposta direta, use `Off`.
 - **Indicador discreto de `tok/s`:** durante o _thinking_ e o streaming da resposta, um contador sutil (`tok/s · N tok`) exibe o ritmo real de geração (ignorando mensagens de preparo/carregamento do modelo).
 - **Execução local.** O aplicativo consulta o estado do motor e informa a memória disponível.
 - **Ferramentas locais ACP:** `read_file`, `write_file`, `edit_file`, `list_files`, `grep` e `run_command`, enviadas de forma compacta e condicional (dispensadas em saudações e conversas sem projeto para acelerar o primeiro token e evitar `<tool_call>` indevido).
@@ -53,15 +53,5 @@ Ao selecionar um modelo ainda não baixado, o CodeOxta faz download retomável c
 ## Atualizações Automáticas
 
 O aplicativo desktop verifica automaticamente novas releases em [`github.com/vitorGgC569/CodeOxta/releases`](https://github.com/vitorGgC569/CodeOxta/releases) e permite checar manualmente em **CodeOxta → Verificar Atualizações...**.
-
-## Licença
-
-O código-fonte deste repositório está sob a [Licença MIT](./LICENSE). O motor nativo OxtaInfer é distribuído apenas como binário compilado (`bin/oxtainfer-cli.exe`) para uso local.
-
----
-
-<p align="center">
-  <sub>Based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> (MIT License).</sub>
-</p>
 
 O CodeOxta usa o [pacote assinado do motor local](./README_OXTA.md#distribuição-do-motor). A instalação pública dispensa credenciais e submódulos privados.
