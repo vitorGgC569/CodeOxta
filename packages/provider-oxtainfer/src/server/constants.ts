@@ -11,6 +11,7 @@ export const OXTAINFER_THINKING_CONFIG_ID = "thinking";
 
 export interface OxtaCatalogEntry {
   readonly id: string;
+  readonly publicId: string;
   readonly label: string;
   readonly description: string;
   readonly isDefault: boolean;
@@ -19,42 +20,49 @@ export interface OxtaCatalogEntry {
 export const OXTAINFER_DEFAULT_CATALOG: ReadonlyArray<OxtaCatalogEntry> = [
   {
     id: "qwen4-35b-a3b",
+    publicId: "oxta-native",
     label: "OXTA Native",
     description: "Inteligência principal · 26,77 GiB (OxtaPack C2.1 automático)",
     isDefault: true,
   },
   {
     id: "oxta-reasoning",
+    publicId: "oxta-reasoning",
     label: "OXTA Reasoning",
     description: "Raciocínio complexo · mesmos pesos do Native (sem download extra)",
     isDefault: false,
   },
   {
     id: "qwen3-4b",
+    publicId: "oxta-standard",
     label: "OXTA Standard",
     description: "Conversação e código cotidiano · 2,33 GiB (100% VRAM)",
     isDefault: false,
   },
   {
     id: "oxta-compact",
+    publicId: "oxta-compact",
     label: "OXTA Compact",
     description: "Respostas rápidas e tarefas simples · 1,14 GiB",
     isDefault: false,
   },
   {
     id: "qwen4-35b-gguf",
+    publicId: "oxta-classic",
     label: "OXTA Classic",
     description: "Alternativa conservadora · 26,76 GiB (A32 Exact)",
     isDefault: false,
   },
   {
     id: "qwen3-8b",
+    publicId: "oxta-plus",
     label: "OXTA Plus",
     description: "Conversação e raciocínio · 4,68 GiB",
     isDefault: false,
   },
   {
     id: "muse-glimmer-1.5-30b",
+    publicId: "oxta-atlas",
     label: "OXTA Atlas",
     description: "Modelo denso · 12,22 GiB",
     isDefault: false,

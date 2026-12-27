@@ -65,7 +65,19 @@ test(
       checkDaemon(data, m);
       assert.equal(data.active_model, null);
       const models = await (await request("/v1/models")).json();
-      assert.ok(models.data.some((x) => x.id === "qwen4-35b-a3b"));
+      if (m.version === "0.1.17") {
+        assert.ok(models.data.some((x) => x.id === "qwen4-35b-a3b"));
+      } else {
+        const report = await (await request("/api/diagnostics")).json();
+        const catalog = await (await request("/api/models")).json();
+        assert.equal(report.engine_version, data.version);
+        const ids = models.data.map((x) => x.id).sort();
+        assert.equal(new Set(ids).size, 7);
+        assert.ok(ids.every((id) => id.startsWith("oxta-")));
+        assert.deepEqual(report.profile.models.map((x) => x.model_id).sort(), ids);
+        assert.deepEqual(catalog.models.map((x) => x.id).sort(), ids);
+        assert.doesNotMatch(JSON.stringify([data, models, report, catalog]), /qwen|glimmer/i);
+      }
       assert.ok((await request("/api/hardware")).ok);
       assert.ok((await request("/api/models/unload", { method: "POST" })).ok);
       assert.equal(child.exitCode, null);

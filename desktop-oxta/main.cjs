@@ -425,6 +425,19 @@ function runDoctorDialog() {
   );
 }
 
+const modelLabels = new Map([
+  ["qwen4-35b-a3b", "OXTA Native"],
+  ["oxta-reasoning", "OXTA Reasoning"],
+  ["qwen3-4b", "OXTA Standard"],
+  ["oxta-compact", "OXTA Compact"],
+  ["qwen4-35b-gguf", "OXTA Classic"],
+  ["qwen3-8b", "OXTA Plus"],
+  ["muse-glimmer-1.5-30b", "OXTA Atlas"],
+]);
+for (const label of Array.from(modelLabels.values())) {
+  modelLabels.set(label.toLowerCase().replace(" ", "-"), label);
+}
+
 async function showStatusDialog() {
   const [st, hw] = await Promise.all([
     httpGetJson(`${DAEMON_URL}/api/status`, 2500),
@@ -440,10 +453,13 @@ async function showStatusDialog() {
     return;
   }
   const s = st.json || {};
+  const activeLabel = s.active_model
+    ? (modelLabels.get(s.active_model) ?? "OXTA")
+    : "(nenhum carregado)";
   const h = (hw.ok && hw.json) || {};
   const lines = [
     `Fase: ${s.phase || "?"}`,
-    `Modelo ativo: ${s.active_model || "(nenhum carregado)"}`,
+    `Modelo ativo: ${activeLabel}`,
     `GPU: ${s.adapter_name || "(aguardando carga)"}`,
     `VRAM alocada: ${typeof s.vram_allocated_mib === "number" ? s.vram_allocated_mib.toFixed(0) : "0"} MiB`,
     `CPU: ${h.logical_threads ?? "?"} threads logicas`,

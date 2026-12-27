@@ -121,6 +121,9 @@ interface DaemonModelEntry {
   readonly phase?: string;
 }
 
+const catalogEntry = (id: string) =>
+  OXTAINFER_DEFAULT_CATALOG.find((entry) => entry.id === id || entry.publicId === id);
+
 const buildModels = (
   settings: OxtaInferSettings,
   liveModels?: ReadonlyArray<DaemonModelEntry>,
@@ -128,14 +131,15 @@ const buildModels = (
   const baseEntries =
     liveModels && liveModels.length > 0
       ? liveModels.map((m) => {
-          const fallback = OXTAINFER_DEFAULT_CATALOG.find((c) => c.id === m.id);
+          const fallback = catalogEntry(m.id);
+          const slug = fallback?.id ?? m.id;
           const baseLabel = fallback?.label ?? m.label ?? m.id;
           return {
-            slug: m.id,
+            slug,
             name: baseLabel,
             isCustom: false,
-            isDefault: m.is_default === true || m.id === "qwen4-35b-a3b",
-            capabilities: capabilitiesFor(m.id),
+            isDefault: m.is_default === true || fallback?.isDefault === true,
+            capabilities: capabilitiesFor(slug),
           };
         })
       : OXTAINFER_DEFAULT_CATALOG.map((m) => ({
@@ -211,18 +215,19 @@ interface DaemonStatus {
 
 function formatDaemonMessage(st: DaemonStatus | undefined): string | undefined {
   if (!st) return undefined;
+  const label = st.active_model ? (catalogEntry(st.active_model)?.label ?? "OXTA") : "modelo";
   if (st.phase === "downloading") {
     const pct = typeof st.progress_pct === "number" ? st.progress_pct.toFixed(1) : "0.0";
     const speed = typeof st.mb_per_s === "number" ? st.mb_per_s.toFixed(1) : "0.0";
-    return `Baixando ${st.active_model ?? "modelo"}: ${pct}% (${speed} MB/s)`;
+    return `Baixando ${label}: ${pct}% (${speed} MB/s)`;
   }
   if (st.phase === "loading") {
-    return `Carregando ${st.active_model ?? "modelo"}...`;
+    return `Carregando ${label}...`;
   }
   if (st.phase === "ready" && st.active_model) {
     const vram = typeof st.vram_allocated_mib === "number" ? st.vram_allocated_mib.toFixed(0) : "?";
     const gpu = st.adapter_name ? `${st.adapter_name} · ` : "";
-    return `${gpu}${st.active_model} pronto (${vram} MiB VRAM)`;
+    return `${gpu}${label} pronto (${vram} MiB VRAM)`;
   }
   if (st.phase === "error" && st.message) {
     return st.message;

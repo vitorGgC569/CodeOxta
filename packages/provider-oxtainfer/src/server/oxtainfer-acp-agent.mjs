@@ -22,15 +22,17 @@ const MAX_TOOL_ITERATIONS = 12;
 const MAX_TOOL_OUTPUT_CHARS = 16_000;
 
 const CATALOG = [
-  { id: "qwen4-35b-a3b", name: "OXTA Native" },
-  { id: "oxta-reasoning", name: "OXTA Reasoning" },
-  { id: "qwen3-4b", name: "OXTA Standard" },
-  { id: "oxta-compact", name: "OXTA Compact" },
-  { id: "qwen4-35b-gguf", name: "OXTA Classic" },
-  { id: "qwen3-8b", name: "OXTA Plus" },
-  { id: "muse-glimmer-1.5-30b", name: "OXTA Atlas" },
+  { id: "qwen4-35b-a3b", publicId: "oxta-native", name: "OXTA Native" },
+  { id: "oxta-reasoning", publicId: "oxta-reasoning", name: "OXTA Reasoning" },
+  { id: "qwen3-4b", publicId: "oxta-standard", name: "OXTA Standard" },
+  { id: "oxta-compact", publicId: "oxta-compact", name: "OXTA Compact" },
+  { id: "qwen4-35b-gguf", publicId: "oxta-classic", name: "OXTA Classic" },
+  { id: "qwen3-8b", publicId: "oxta-plus", name: "OXTA Plus" },
+  { id: "muse-glimmer-1.5-30b", publicId: "oxta-atlas", name: "OXTA Atlas" },
 ];
 
+// Existing threads keep their original keys across daemon upgrades.
+const sessionModelId = (id) => CATALOG.find((entry) => entry.publicId === id)?.id ?? id;
 const modelLabel = (id) => CATALOG.find((entry) => entry.id === id)?.name ?? "OXTA";
 const supportsThinking = (id) => !["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id);
 
@@ -603,7 +605,9 @@ async function fetchStatus(signal) {
   try {
     const res = await fetch(`${DEFAULT_DAEMON_URL}/api/status`, { signal });
     if (!res.ok) return null;
-    return await res.json();
+    const status = await res.json();
+    status.active_model = sessionModelId(status.active_model);
+    return status;
   } catch {
     return null;
   }
@@ -1657,7 +1661,9 @@ function runAgent() {
 
   const applyModel = (session, modelId) => {
     const next =
-      typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : DEFAULT_MODEL_ID;
+      typeof modelId === "string" && modelId.trim().length > 0
+        ? sessionModelId(modelId.trim())
+        : DEFAULT_MODEL_ID;
     if (!CATALOG.some((m) => m.id === next)) {
       throw Object.assign(new Error(`Modelo OxtaInfer desconhecido: ${next}`), { code: -32602 });
     }
