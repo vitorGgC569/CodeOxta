@@ -139,6 +139,23 @@ export function formatStreamTokenRate(key: string, nowMs: number): string {
   return `${rateStr} tok/s · ${rate.tokens} tok`;
 }
 
+export function formatConfirmedStream(
+  sample:
+    | {
+        readonly count: number;
+        readonly windowTokens: number;
+        readonly windowMs: number;
+        readonly runId?: string | undefined;
+      }
+    | undefined,
+  runId: string | null,
+): string {
+  if (!runId || sample?.runId !== runId || !sample.count) return "";
+  const total = sample.count + " tok";
+  if (sample.windowMs < 500 || !sample.windowTokens) return total;
+  return ((sample.windowTokens * 1000) / sample.windowMs).toFixed(1) + " tok/s · " + total;
+}
+
 export function clearStreamTokenProgress(key: string): void {
   streamStates.delete(key);
 }

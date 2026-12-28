@@ -1748,11 +1748,28 @@ export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotificat
       break;
     }
     case "usage_update": {
+      const count = upd._meta?.oxtaConfirmed;
+      const windowTokens = upd._meta?.oxtaWindowTokens;
+      const windowMs = upd._meta?.oxtaWindowMs;
+      const confirmedStream =
+        typeof count === "number" &&
+        Number.isSafeInteger(count) &&
+        count >= 0 &&
+        typeof windowTokens === "number" &&
+        Number.isSafeInteger(windowTokens) &&
+        windowTokens >= 0 &&
+        windowTokens <= count &&
+        typeof windowMs === "number" &&
+        Number.isSafeInteger(windowMs) &&
+        windowMs >= 0
+          ? { count, windowTokens, windowMs }
+          : null;
       const currency = upd.cost?.currency.trim().slice(0, 32);
       events.push({
         _tag: "UsageUpdated",
         usage: {
           usedTokens: upd.used,
+          ...(confirmedStream ? { confirmedStream } : {}),
           ...(upd.size > 0 ? { maxTokens: upd.size } : {}),
           ...(upd.cost && currency ? { cost: { amount: upd.cost.amount, currency } } : {}),
         },

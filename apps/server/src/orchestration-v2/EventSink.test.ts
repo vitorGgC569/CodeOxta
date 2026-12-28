@@ -214,7 +214,10 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
           {
             ...thread,
             status: "idle",
-            contextUsage: { usedTokens: 22_521 },
+            contextUsage: {
+              usedTokens: 22_521,
+              confirmedStream: { runId: "current", count: 5000, windowTokens: 20, windowMs: 4000 },
+            },
             nativeMetadata: null,
             updatedAt: at(11),
           },
@@ -251,6 +254,12 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
     yield* reportFirst.settle;
     const storedFirst = yield* reportFirst.stored;
     assert.equal(storedFirst?.contextUsage?.usedTokens, 22_521);
+    assert.deepEqual(storedFirst?.contextUsage?.confirmedStream, {
+      runId: "current",
+      count: 5000,
+      windowTokens: 20,
+      windowMs: 4000,
+    });
     assert.isUndefined(storedFirst?.nativeMetadata?.deliveredInstructions);
 
     // The run settles before the report is stored.

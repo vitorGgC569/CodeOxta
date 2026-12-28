@@ -1715,13 +1715,29 @@ async function streamCompletion(sessionId, session, attachTools, signal, live, r
   let executionModeEffective = requestedMode;
   let fallbackReason = null;
   let confirmedTokensTotal = 0;
-  let lastReported = -256;
+  // Count confirmed output only. Start the window at the first non-empty
+  // SSE delta, excluding queue time, model loading and prompt ingestion.
+  let lastReported = -1;
+  let lastReportMs = -Infinity;
+  const samples = [];
   const reportUsage = (force = false) => {
     if (!budget.exact || !(budget.max_ctx > 0) || !Number.isFinite(budget.prompt_tokens)) return;
-    if (!force && confirmedTokensTotal - lastReported < 128) return;
+    const now = performance.now();
+    if (!Number.isSafeInteger(confirmedTokensTotal) || confirmedTokensTotal <= lastReported) return;
+    if (!force && lastReported > 0 && now - lastReportMs < 900) return;
     lastReported = confirmedTokensTotal;
+    lastReportMs = now;
+    if (confirmedTokensTotal > 0) samples.push({ at: now, count: confirmedTokensTotal });
+    while (samples.length > 2 && now - samples[1].at >= 3500) samples.shift();
+    const start = samples[0];
+    const span = start ? Math.round(now - start.at) : 0;
     sendUpdate(sessionId, {
       sessionUpdate: "usage_update",
+      _meta: {
+        oxtaConfirmed: confirmedTokensTotal,
+        oxtaWindowTokens: start ? confirmedTokensTotal - start.count : 0,
+        oxtaWindowMs: span,
+      },
       used: Math.min(budget.max_ctx, budget.prompt_tokens + confirmedTokensTotal),
       size: budget.max_ctx,
     });

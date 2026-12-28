@@ -8291,11 +8291,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             if (stateEvent === undefined) return;
             if (stateEvent._tag === "UsageUpdated") {
+              // Bind counters to the host run, never to a provider-supplied run identifier.
+              const stream = stateEvent.usage.confirmedStream;
+              const usage =
+                stream && context?.nativeThreadId === notification.sessionId
+                  ? {
+                      ...stateEvent.usage,
+                      confirmedStream: { ...stream, runId: context.input.runId },
+                    }
+                  : stateEvent.usage;
               yield* Ref.update(contextUsageBySessionId, (current) =>
-                new Map(current).set(notification.sessionId, stateEvent.usage),
+                new Map(current).set(notification.sessionId, usage),
               );
               if (context?.nativeThreadId === notification.sessionId) {
-                context.contextUsage = stateEvent.usage;
+                context.contextUsage = usage;
               }
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {

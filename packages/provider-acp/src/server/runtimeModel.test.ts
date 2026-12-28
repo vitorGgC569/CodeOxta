@@ -759,6 +759,7 @@ describe("AcpRuntimeModel", () => {
       sessionId: "session-1",
       update: {
         sessionUpdate: "usage_update",
+        _meta: { oxtaConfirmed: 123, oxtaWindowTokens: 8, oxtaWindowMs: 1250 },
         used: 2_500,
         size: 10_000,
         cost: { amount: 0.42, currency: "USD" },
@@ -778,6 +779,7 @@ describe("AcpRuntimeModel", () => {
       _tag: "UsageUpdated",
       usage: {
         usedTokens: 2_500,
+        confirmedStream: { count: 123, windowTokens: 8, windowMs: 1250 },
         maxTokens: 10_000,
         cost: { amount: 0.42, currency: "USD" },
       },

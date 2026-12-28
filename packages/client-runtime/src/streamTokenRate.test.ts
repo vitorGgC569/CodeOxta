@@ -3,11 +3,20 @@ import {
   clearStreamTokenProgress,
   computeStreamTokenRate,
   estimateTokenCount,
+  formatConfirmedStream,
   formatStreamTokenRate,
   recordStreamTokenProgress,
 } from "./streamTokenRate.ts";
 
 describe("streamTokenRate", () => {
+  it("counts confirmed tokens only within the active run and sampled interval", () => {
+    const sample = { runId: "r1", count: 5000, windowMs: 4000, windowTokens: 21 };
+    expect(formatConfirmedStream(sample, "r1")).toBe("5.3 tok/s · 5000 tok");
+    expect(formatConfirmedStream({ ...sample, windowMs: 0 }, "r1")).toBe("5000 tok");
+    expect(formatConfirmedStream(sample, "r2")).toBe("");
+    expect(formatConfirmedStream(undefined, "r1")).toBe("");
+    expect(formatConfirmedStream(sample, null)).toBe("");
+  });
   it("excludes legacy tool heartbeats from visible token estimates", () => {
     expect(
       estimateTokenCount("Preparando ferramenta (0.0 KB)...\nPreparando write_file (0.4 KB)...\n"),

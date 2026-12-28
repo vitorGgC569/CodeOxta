@@ -140,6 +140,7 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
       prompt: [{ type: "text", text: "Crie index.html na pasta de trabalho." }],
     });
     const updates = [];
+    const counts = [];
     let answer = "",
       id,
       previews = 0;
@@ -153,6 +154,7 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
         break;
       }
       const u = e.params.update;
+      if (u.sessionUpdate === "usage_update") counts.push(u._meta.oxtaConfirmed);
       if (u.sessionUpdate === "agent_message_chunk") answer += u.content.text;
       if (u.sessionUpdate === "agent_thought_chunk")
         assert.doesNotMatch(u.content.text, /Preparando (?:write_file|ferramenta)/);
@@ -180,6 +182,7 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
     assert.equal(updates.filter((u) => u.sessionUpdate === "tool_call").length, 1);
     if (mode === "json" || mode === "xml") {
       assert.equal(updates.at(-1).status, "completed");
+      assert.ok(counts.includes(10) && counts.includes(22));
       assert.equal(fs.readFileSync(target, "utf8"), content);
       assert.match(answer, /file:\/\/\//);
     } else {
