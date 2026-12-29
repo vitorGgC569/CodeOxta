@@ -115,13 +115,35 @@ function makeOxtaInferAcpRuntime(
   );
 }
 
+const encodeImageSettings = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
 const applyOxtaModelSelection = Effect.fn("OxtaInferAdapter.applyModelSelection")(
   function* (input: {
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
-    readonly modelSelection: { readonly model: string };
+    readonly modelSelection: {
+      readonly model: string;
+      readonly options?:
+        | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+        | undefined;
+    };
   }) {
     const requested = input.modelSelection.model.trim() || OXTAINFER_DEFAULT_MODEL_SLUG;
     yield* input.runtime.setConfigOption("model", requested, { allowUnlistedValue: true });
+    if (requested === "oxta-image-small" || requested === "oxta-image-medium") {
+      const settings = Object.fromEntries(
+        (input.modelSelection.options ?? [])
+          .filter(({ id }) => id === "imageSize" || id === "imageSteps")
+          .map(({ id, value }) => [id, value]),
+      );
+      yield* input.runtime.setConfigOption(
+        "oxtaImage",
+        yield* encodeImageSettings(settings).pipe(Effect.orDie),
+        {
+          allowUnlistedValue: true,
+          resendCurrentValue: true,
+        },
+      );
+    }
     return requested;
   },
 );
@@ -145,6 +167,7 @@ function makeOxtaInferAcpAdapterFlavor(options: OxtaInferAdapterOptions): AcpAda
           : { class: "provider_error" as const }),
       }),
     makeRuntime: (input) => makeOxtaInferAcpRuntime(input, options),
+    ownedModelOptionIds: ["imageSize", "imageSteps", "imageSeed"],
     applyModelSelection: ({ runtime, modelSelection }) =>
       applyOxtaModelSelection({ runtime, modelSelection }),
     permissionDisposition: acpPermissionDisposition,

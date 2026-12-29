@@ -31,7 +31,7 @@ const OXTAINFER_MODEL_CAPABILITIES = createModelCapabilities({
 
 const DIRECT_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const capabilitiesFor = (id: string) =>
-  ["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id)
+  id.startsWith("oxta-image-") || ["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id)
     ? DIRECT_CAPABILITIES
     : OXTAINFER_MODEL_CAPABILITIES;
 
@@ -150,6 +150,18 @@ const buildModels = (
           capabilities: capabilitiesFor(m.id),
         }));
 
+  // The text daemon only advertises models it can prepare itself.
+  for (const image of OXTAINFER_DEFAULT_CATALOG.filter((m) => m.id.startsWith("oxta-image-"))) {
+    if (!baseEntries.some((m) => m.slug === image.id)) {
+      baseEntries.push({
+        slug: image.id,
+        name: image.label,
+        isDefault: false,
+        isCustom: false,
+        capabilities: DIRECT_CAPABILITIES,
+      });
+    }
+  }
   return providerModelsFromSettings(
     baseEntries,
     settings.customModels,

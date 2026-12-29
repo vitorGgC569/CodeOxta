@@ -65,6 +65,8 @@ Copy-Item -LiteralPath "$RepoRoot\LICENSE", "$RepoRoot\scripts\model-storage.cjs
 Copy-Item -Force $NodeSrc "$Stage\runtime\node.exe"
 
 & "$PSScriptRoot\package-voice.ps1" -Stage $Stage
+& "$PSScriptRoot\package-image.ps1" -Stage $Stage
+Copy-Item -LiteralPath "$RepoRoot\docs\OXTA_IMAGE_LOCAL.md" -Destination "$Stage\image"
 Copy-Item -LiteralPath "$RepoRoot\THIRD_PARTY_OXTA.md" -Destination $Stage
 Copy-Item -LiteralPath "$RepoRoot\desktop-oxta\voice-model-license.txt" -Destination "$Stage\voice"
 # 2. Verified runtime and signed manifest
@@ -79,7 +81,9 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy server dist failed ($LASTEXITCODE)" }
 # 4. Self-contained ACP bridge script
 Copy-Item -Force $Verifier "$Stage\packages\provider-oxtainfer\src\server\verify-engine.cjs"
 Copy-Item -Force $AcpScript "$Stage\packages\provider-oxtainfer\src\server\oxtainfer-acp-agent.mjs"
+Copy-Item -Force (Join-Path (Split-Path $AcpScript) "oxta-image.mjs") "$Stage\packages\provider-oxtainfer\src\server\oxta-image.mjs"
 
+Copy-Item -LiteralPath (Join-Path (Split-Path $AcpScript) "image-sources.mjs") -Destination "$Stage\packages\provider-oxtainfer\src\server"
 # 4b. Minimal Windows x64 native runtime externals required by apps/server/dist/bin.mjs
 $StageNodeModules = "$Stage\node_modules"
 New-Item -ItemType Directory -Force -Path $StageNodeModules | Out-Null
@@ -341,6 +345,7 @@ nesta propria pasta.)
 
 5. MODELOS DISPONIVEIS NO SELETOR UNICO OXTA
 --------------------------------------------
+- OXTA Image 2.1 Small e Medium para pesquisa nao comercial. Veja image/OXTA_IMAGE_LOCAL.md.
 - Escolha uma variante OXTA no aplicativo. O modo padrao e OXTA Native.
 
 6. THINKING MODE (RACIOCINIO)

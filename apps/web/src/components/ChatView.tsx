@@ -4560,47 +4560,50 @@ export default function ChatView(props: ChatViewProps) {
                             ? gt`Sem projeto · pasta temporária`
                             : workspacePath}
                         </span>
-                        {selectedProvider === "oxtainfer" && isServerThread && (
-                          <div className="ml-auto flex shrink-0 items-center gap-2">
-                            {activeContextWindow?.maxTokens &&
-                            activeContextWindow.usedTokens != null ? (
-                              <span
-                                className={
-                                  (activeContextWindow.usedPercentage ?? 0) >= 80
-                                    ? "text-warning"
-                                    : ""
+                        {selectedProvider === "oxtainfer" &&
+                          !pendingHandoffSelection?.model.startsWith("oxta-image-") &&
+                          isServerThread && (
+                            <div className="ml-auto flex shrink-0 items-center gap-2">
+                              {activeContextWindow?.maxTokens &&
+                              activeContextWindow.usedTokens != null ? (
+                                <span
+                                  className={
+                                    (activeContextWindow.usedPercentage ?? 0) >= 80
+                                      ? "text-warning"
+                                      : ""
+                                  }
+                                  aria-description={gt`Tokens ocupados na última medição, incluindo entrada e resposta. A resposta tem um limite próprio.`}
+                                >
+                                  {activeContextWindow.usedTokens.toLocaleString("pt-BR")} /{" "}
+                                  {activeContextWindow.maxTokens.toLocaleString("pt-BR")}
+                                </span>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="rounded-md border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
+                                disabled={
+                                  isSendBusy ||
+                                  !canOperateThread ||
+                                  phase === "running" ||
+                                  phase === "connecting" ||
+                                  !!missingWorkspace
                                 }
-                                aria-description={gt`Tokens ocupados na última medição, incluindo entrada e resposta. A resposta tem um limite próprio.`}
+                                aria-description={gt`Envia um novo turno com o pedido e os trechos recentes. O histórico visível permanece intacto.`}
+                                onClick={() =>
+                                  void sendAppMessageStable("Compactar e continuar").catch(
+                                    (error) =>
+                                      toastManager.add({
+                                        type: "error",
+                                        title: gt`Não foi possível continuar`,
+                                        description: String(error),
+                                      }),
+                                  )
+                                }
                               >
-                                {activeContextWindow.usedTokens.toLocaleString("pt-BR")} /{" "}
-                                {activeContextWindow.maxTokens.toLocaleString("pt-BR")}
-                              </span>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="rounded-md border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
-                              disabled={
-                                isSendBusy ||
-                                !canOperateThread ||
-                                phase === "running" ||
-                                phase === "connecting" ||
-                                !!missingWorkspace
-                              }
-                              aria-description={gt`Envia um novo turno com o pedido e os trechos recentes. O histórico visível permanece intacto.`}
-                              onClick={() =>
-                                void sendAppMessageStable("Compactar e continuar").catch((error) =>
-                                  toastManager.add({
-                                    type: "error",
-                                    title: gt`Não foi possível continuar`,
-                                    description: String(error),
-                                  }),
-                                )
-                              }
-                            >
-                              {gt`Compactar e continuar`}
-                            </button>
-                          </div>
-                        )}
+                                {gt`Compactar e continuar`}
+                              </button>
+                            </div>
+                          )}
                       </div>
                     )}
                     <ChildThreadApprovals

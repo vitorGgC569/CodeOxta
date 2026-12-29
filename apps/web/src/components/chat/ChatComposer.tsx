@@ -4,6 +4,12 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
 import { VoiceInputSetup } from "./VoiceInputSetup";
+import {
+  OxtaImageControls,
+  imageDefaults,
+  restoreImageSettings,
+  validImageSteps,
+} from "./OxtaImageControls";
 import { OxtaVoice, hasOxtaVoice } from "./OxtaVoice";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -1379,8 +1385,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
+  const imageMode =
+    selectedProvider === "oxtainfer" &&
+    (selectedModel === "oxta-image-small" || selectedModel === "oxta-image-medium");
+  const [imageDraft, setImageDraft] = useState({
+    key: "",
+    settings: imageDefaults,
+  });
+  const imageSettings =
+    imageDraft.key === composerDraftTargetKey
+      ? imageDraft.settings
+      : imageMode &&
+          activeThreadModelSelection?.instanceId === selectedInstanceId &&
+          activeThreadModelSelection.model === selectedModel
+        ? restoreImageSettings(activeThreadModelSelection.options)
+        : imageDefaults;
   const sendDisabledReason =
     externalSendDisabledReason ??
+    (imageMode && !validImageSteps(imageSettings.imageSteps)
+      ? gt`Informe um número inteiro de 1 a 500 passos.`
+      : null) ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
     (activePendingProgress
       ? attachmentBlockReason
@@ -1403,7 +1427,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
 
   const selectedPromptEffort = composerProviderState.promptEffort;
-  const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
+  const selectedModelOptionsForDispatch = imageMode
+    ? [
+        { id: "imageSize", value: imageSettings.imageSize },
+        { id: "imageSteps", value: imageSettings.imageSteps },
+      ]
+    : composerProviderState.modelOptionsForDispatch;
   const selectedModelSelection: ModelSelection = createModelSelection(
     selectedInstanceId,
     selectedModel,
@@ -5227,6 +5256,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            {imageMode && !showCollapsedMobilePromptRow && (
+              <OxtaImageControls
+                value={imageSettings}
+                disabled={isSendBusy || !canOperateThread}
+                onChange={(settings) => setImageDraft({ key: composerDraftTargetKey, settings })}
+              />
+            )}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
@@ -5458,7 +5494,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : imageMode
+                                ? gt`Descreva a imagem que você quer criar…`
+                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

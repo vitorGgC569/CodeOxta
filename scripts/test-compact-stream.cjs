@@ -115,6 +115,8 @@ for (const downloading of [false, true])
         "OXTA Classic",
         "OXTA Plus",
         "OXTA Atlas",
+        "OXTA Image Small",
+        "OXTA Image Medium",
       ];
       assert.deepEqual(
         models.availableModels.map((entry) => entry.name),

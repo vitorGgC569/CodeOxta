@@ -67,6 +67,20 @@ export const OXTAINFER_DEFAULT_CATALOG: ReadonlyArray<OxtaCatalogEntry> = [
     description: "Modelo denso · 12,22 GiB",
     isDefault: false,
   },
+  {
+    id: "oxta-image-small",
+    publicId: "oxta-image-small",
+    label: "OXTA Image Small",
+    description: "OXTA Image 2.1 · 8,38 GiB · pesquisa não comercial",
+    isDefault: false,
+  },
+  {
+    id: "oxta-image-medium",
+    publicId: "oxta-image-medium",
+    label: "OXTA Image Medium",
+    description: "OXTA Image 2.1 · 9,34 GiB · pesquisa não comercial",
+    isDefault: false,
+  },
 ];
 
 export const OXTAINFER_THINKING_OPTION: ProviderOptionDescriptor = {

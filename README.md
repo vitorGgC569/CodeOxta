@@ -34,7 +34,7 @@ Veja mais detalhes técnicos e comandos de build no [Guia PT-BR](./README_OXTA.m
 
 ## Primeiro uso
 
-Instale o aplicativo para Windows x64 em um computador com AVX2 e Vulkan. É preciso internet para obter os pesos no primeiro uso de cada variante. Os arquivos ficam em `%LOCALAPPDATA%\OxtaInfer\models`. O instalador inclui o motor e o runtime de ditado, sem exigir Python nem credenciais pessoais.
+Instale o aplicativo para Windows x64 em um computador com AVX2 e Vulkan. É preciso internet para obter os pesos no primeiro uso de cada variante. Os pesos de texto ficam em `%LOCALAPPDATA%\OxtaInfer\models` e os de imagem em `%LOCALAPPDATA%\OxtaInfer\image-lab\weights`. O instalador inclui o motor e o runtime de ditado, sem exigir Python nem credenciais pessoais.
 
 Na versão 1.2.25, o motor confere a memória e o espaço livre na unidade dos modelos antes de baixar os pesos. Se faltar VRAM, feche aplicativos que usam a GPU ou escolha uma variante menor. O ditado usa a CPU e dispensa VRAM.
 
@@ -44,6 +44,7 @@ Cada arquivo baixado passa por verificação SHA-256 integral. A estimativa de t
 
 - OXTA Compact baixa cerca de 1,15 GiB para respostas curtas. Para trabalhar com arquivos, escolha Standard (2,33 GiB) ou Native.
 - OXTA Native e Reasoning compartilham um download de 26,76 GiB. Com 30 GiB livres adicionais, o motor tenta preparar o OxtaPack local verificado. Essa primeira conversão pode levar vários minutos e mantém os originais. Sem espaço adicional, os pesos originais continuam utilizáveis.
+- [OXTA Image 2.1](./docs/OXTA_IMAGE_LOCAL.md) permite gerar imagens a partir de texto para pesquisa e avaliação não comerciais. Small baixa cerca de 8,38 GiB e Medium, 9,34 GiB. O seletor oferece 512 ou 1024 pixels, tamanho automático e qualidade personalizável de 1 a 500 passos. Valores altos podem demorar bastante.
 - OXTA Voz no instalador desktop baixa cerca de 141 MiB. Clique no microfone, aguarde o destaque e fale. Clique novamente para finalizar o ditado em português. A transcrição usa a CPU local. O ZIP abre a versão web, com controles de áudio próprios.
 - Se uma resposta atingir seu limite, envie **Continue**. Para reduzir o contexto, use **Compactar e continuar**. A operação inicia outro turno com o pedido e os trechos recentes da sessão ativa. O histórico visível permanece disponível. Confira detalhes antigos antes de retomar uma tarefa extensa.
 

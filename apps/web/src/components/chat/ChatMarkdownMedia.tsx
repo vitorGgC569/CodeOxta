@@ -13,7 +13,7 @@ import {
   resolveWorkspaceFilePath,
 } from "@t3tools/shared/path";
 import { msg, useGT, useMessages } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
+import { DownloadIcon, TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -36,7 +36,7 @@ import { DRIVE_COLON } from "@t3tools/shared/markdownClipboard";
 import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { readProject, readThreadShell } from "../../state/entities";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
-import { MediaActions, type MediaActionSource } from "../media/MediaActions";
+import { MediaActions, useMediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery";
@@ -437,6 +437,33 @@ export function resolvePanelFilePath(
     : path;
 }
 
+function ImageDownload({ source }: { source: MediaActionSource }) {
+  const gt = useGT();
+  const { save, canReadMedia } = useMediaActions(source);
+  const [state, setState] = useState<"ready" | "busy" | "error">("ready");
+  return (
+    <button
+      type="button"
+      className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-60"
+      disabled={!canReadMedia || state === "busy"}
+      onClick={() => {
+        setState("busy");
+        void save().then(
+          () => setState("ready"),
+          () => setState("error"),
+        );
+      }}
+    >
+      <DownloadIcon className="size-3.5" aria-hidden="true" />
+      {state === "error"
+        ? gt`Tentar baixar novamente`
+        : state === "busy"
+          ? gt`Preparando PNG…`
+          : gt`Baixar PNG`}
+    </button>
+  );
+}
+
 export function assetMediaActionsSource(input: {
   readonly environmentId: EnvironmentId;
   readonly resource: ChatMarkdownAssetResource;
@@ -589,25 +616,37 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     );
   }
 
+  const generated =
+    (resource._tag === "workspace-file" ||
+      resource._tag === "media-file" ||
+      resource._tag === "draft-workspace-file") &&
+    /(?:^|[\\/])oxta-image-(small|medium)-[a-f0-9-]{36}[.]png$/.test(resource.path);
   return (
-    <ChatMarkdownImage
-      key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
-      src={src}
-      sourceFailed={unavailable}
-      unavailableDetail={unavailableDetail}
-      alt={props.alt}
-      copyMarkdown={props.copyMarkdown}
-      standalone={props.standalone ?? true}
-      className={cn(
-        props.framed === false ? undefined : CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME,
-        props.className,
+    <>
+      <ChatMarkdownImage
+        key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
+        src={src}
+        sourceFailed={unavailable}
+        unavailableDetail={unavailableDetail}
+        alt={props.alt}
+        copyMarkdown={props.copyMarkdown}
+        standalone={props.standalone ?? true}
+        className={cn(
+          props.framed === false ? undefined : CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME,
+          props.className,
+        )}
+        style={style}
+        frameStyle={frameStyle}
+        imageProps={props.imageProps}
+        actionsSource={actionsSource}
+        originalUrl={props.originalUrl}
+        onImageExpand={props.onImageExpand}
+      />
+      {generated && src && actionsSource.asset && (
+        <span className="block">
+          <ImageDownload source={actionsSource} />
+        </span>
       )}
-      style={style}
-      frameStyle={frameStyle}
-      imageProps={props.imageProps}
-      actionsSource={actionsSource}
-      originalUrl={props.originalUrl}
-      onImageExpand={props.onImageExpand}
-    />
+    </>
   );
 });

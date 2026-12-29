@@ -2649,7 +2649,7 @@ function getFinishedMarkdownElements(
 }
 
 function ChatMarkdown({
-  text,
+  text: originalText,
   tree,
   className,
   inline = false,
@@ -2660,6 +2660,13 @@ function ChatMarkdown({
   speechOffsets = false,
   ...props
 }: ChatMarkdownProps) {
+  // Hide only the legacy OXTA image receipt, preserving the image link and stored message.
+  const text = originalText.startsWith("![OXTA Image ")
+    ? originalText.replace(
+        /^(!\[OXTA Image (?:Small|Medium)\]\(\.\/(oxta-image-(?:small|medium)-[a-f0-9-]{36}\.png)\)\r?\n\r?\n\d+ × \d+) · \d+ passos · Seed \d+ · \[\2\]\(\.\/\2\)\s*$/,
+        "$1",
+      )
+    : originalText;
   const { isStreaming, streamingId } = props;
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);

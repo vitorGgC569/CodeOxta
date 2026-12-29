@@ -4,6 +4,7 @@
  * Uses Node.js built-ins only and scopes local coding tools to session.cwd.
  */
 import * as NodeChildProcess from "node:child_process";
+import { isImage, generateImage, imageOptions } from "./oxta-image.mjs";
 import verification from "./verify-engine.cjs";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -29,6 +30,8 @@ const CATALOG = [
   { id: "qwen4-35b-gguf", publicId: "oxta-classic", name: "OXTA Classic" },
   { id: "qwen3-8b", publicId: "oxta-plus", name: "OXTA Plus" },
   { id: "muse-glimmer-1.5-30b", publicId: "oxta-atlas", name: "OXTA Atlas" },
+  { id: "oxta-image-small", publicId: "oxta-image-small", name: "OXTA Image Small" },
+  { id: "oxta-image-medium", publicId: "oxta-image-medium", name: "OXTA Image Medium" },
 ];
 
 // Existing threads keep their original keys across daemon upgrades.
@@ -44,7 +47,8 @@ async function clearCache(session) {
     signal: AbortSignal.timeout(1500),
   }).catch(() => undefined);
 }
-const supportsThinking = (id) => !["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id);
+const supportsThinking = (id) =>
+  !isImage(id) && !["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id);
 
 const THINKING_OPTIONS = [
   { value: "off", name: "Off" },
@@ -2052,10 +2056,11 @@ function runAgent() {
       if (session.cancel) throw new Error("Aguarde o fim da operação para trocar de modelo.");
       void clearCache(session);
       session.cacheId = NodeCrypto.randomUUID();
+      session.imageOptions = undefined;
       session.thinking = next === "oxta-reasoning" ? "high" : "off";
     }
     session.model = next;
-    triggerPrepareNonBlocking(session);
+    if (!isImage(next)) triggerPrepareNonBlocking(session);
   };
 
   const handleRequest = async (message) => {
@@ -2116,6 +2121,8 @@ function runAgent() {
           ) {
             session.thinking = "high";
           }
+        } else if (configId === "oxtaImage" && isImage(session.model)) {
+          session.imageOptions = imageOptions(JSON.parse(params.value));
         } else if (configId === "thinking") {
           const val = String(params.value ?? "off");
           if (THINKING_OPTIONS.some((o) => o.value === val)) {
@@ -2135,6 +2142,54 @@ function runAgent() {
           session.needsHistory = false;
         }
         const userText = extractPromptText(params.prompt);
+        if (isImage(session.model)) {
+          if (
+            Array.isArray(params.prompt) &&
+            params.prompt.some((part) => typeof part !== "string" && part?.type !== "text")
+          )
+            throw new Error("Descreva a imagem usando apenas texto, sem anexos.");
+          const controller = new AbortController();
+          session.cancel = () => controller.abort();
+          const toolCallId = "image_" + NodeCrypto.randomUUID();
+          let started = false;
+          const progress = (title, status = "in_progress") => {
+            sendUpdate(sessionId, {
+              sessionUpdate: started ? "tool_call_update" : "tool_call",
+              toolCallId,
+              title,
+              status,
+              kind: "other",
+            });
+            started = true;
+          };
+          try {
+            const image = await generateImage({
+              model: session.model,
+              cwd: session.cwd,
+              prompt: userText,
+              options: session.imageOptions,
+              signal: controller.signal,
+              progress,
+            });
+            controller.signal.throwIfAborted();
+            const label = modelLabel(session.model);
+            progress(label + " · PNG salvo", "completed");
+            sendText(
+              sessionId,
+              "![" + label + "](./" + image.name + ")\n\n" + image.side + " × " + image.side,
+            );
+            return { stopReason: "end_turn" };
+          } catch (error) {
+            if (controller.signal.aborted) {
+              progress("Geração cancelada", "failed");
+              return { stopReason: "cancelled" };
+            }
+            progress("A imagem não foi gerada", "failed");
+            throw error;
+          } finally {
+            session.cancel = undefined;
+          }
+        }
         if (WORKSPACE_QUERY.test(userText.trim())) {
           sendText(sessionId, "Pasta de trabalho atual\n\n    " + session.cwd);
           return { stopReason: "end_turn" };
@@ -2457,6 +2512,9 @@ function runAgent() {
   };
 
   const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on("close", () => {
+    for (const session of sessions.values()) session.cancel?.();
+  });
   input.on("line", (line) => {
     if (line.trim().length === 0) return;
     let message;
