@@ -22,6 +22,8 @@ test("strict image ids and controls", async () => {
   const { imageOptions, isImage } = await image;
   assert.ok(isImage("oxta-image-medium") && isImage("oxta-image-small"));
   assert.equal(isImage("oxta-image-large"), false);
+  assert.equal(isImage("oxta-image-native"), false);
+  assert.equal(isImage("oxta-image-pro"), false);
   assert.deepEqual(imageOptions({ imageSeed: "42" }), { imageSize: "auto", imageSteps: "20" });
   for (const imageSteps of ["1", "10", "20", "30", "50", "500"])
     assert.equal(imageOptions({ imageSteps }).imageSteps, imageSteps);
@@ -78,15 +80,31 @@ test("downloads resume, reject a false range and fail closed on corruption", asy
 });
 
 async function start(t, cwd, live = false) {
-  const bridge =
+  let bridge =
     live && process.env.OXTA_IMAGE_PACKAGE
       ? path.join(process.env.OXTA_IMAGE_PACKAGE, "packages/provider-oxtainfer/src/server")
       : folder;
+  if (!live) {
+    bridge = path.join(cwd, "packages/provider-oxtainfer/src/server");
+    await fs.mkdir(bridge, { recursive: true });
+    for (const file of [
+      "oxta-image.mjs",
+      "image-sources.mjs",
+      "oxtainfer-acp-agent.mjs",
+      "verify-engine.cjs",
+    ])
+      await fs.copyFile(path.join(folder, file), path.join(bridge, file));
+    const lab = path.join(cwd, "OxtaInfer", "media-lab");
+    await fs.mkdir(lab, { recursive: true });
+    await fs.writeFile(path.join(lab, "enabled-v1"), "test");
+    await fs.writeFile(path.join(bridge, "local-edit-v1"), "test");
+  }
   const p = spawn(process.execPath, [path.join(bridge, "oxtainfer-acp-agent.mjs")], {
-    cwd: bridge,
+    cwd: live ? bridge : folder,
     windowsHide: true,
     env: {
       ...process.env,
+      CODEOXTA_VIDEO_LAB: "1",
       LOCALAPPDATA: live ? process.env.LOCALAPPDATA : cwd,
       OXTAINFER_DAEMON_URL: "http://127.0.0.1:1",
     },
@@ -121,8 +139,8 @@ async function start(t, cwd, live = false) {
   await call("initialize", { protocolVersion: 1 });
   const { sessionId, models } = await call("session/new", { cwd, mcpServers: [] });
   const ids = models.availableModels
-    .filter((x) => x.modelId.startsWith("oxta-image"))
-    .map((x) => x.modelId);
+    .map((m) => m.modelId)
+    .filter((id) => /^oxta-(image|video)-/.test(id));
   assert.deepEqual(ids.sort(), ["oxta-image-medium", "oxta-image-small"]);
   const set = (configId, value) =>
     call("session/set_config_option", { sessionId, configId, value });
@@ -137,17 +155,13 @@ test(
   { timeout: 15000 },
   async (t) => {
     const cwd = await temp(t);
-    const { call, sessionId, set, prompt, cancel } = await start(t, cwd);
+    const { call, sessionId, set, prompt, cancel } = await start(t, cwd, false);
     await set("model", "oxta-image-small");
     await assert.rejects(set("oxtaImage", '{"imageSize":"4096"}'), /Revise/);
     await assert.rejects(prompt("a".repeat(2049)), /2048/);
     await assert.rejects(prompt("um barco"), /instalado/);
     await set("model", "oxta-image-medium");
-    await assert.rejects(
-      call("session/prompt", { sessionId, prompt: [{ type: "image", data: "AA==" }] }),
-      /anexos/,
-    );
-    const lab = path.join(cwd, "OxtaInfer", "image-lab");
+    const lab = path.join(cwd, "image");
     await fs.mkdir(path.join(lab, "runtime"), { recursive: true });
     await fs.mkdir(path.join(lab, "bin"));
     await fs.writeFile(path.join(lab, "runtime/stable-diffusion.dll"), "fixture");
@@ -219,3 +233,55 @@ test(
     await call("session/close", { sessionId });
   },
 );
+
+test("Public rejects non-text parts with both legacy markers present", async (t) => {
+  const cwd = await temp(t);
+  const { sessionId, set, call, prompt } = await start(t, cwd);
+  for (const id of [
+    "oxta-video-small",
+    "oxta-video-medium",
+    "oxta-video-edit",
+    "oxta-video-studio",
+    "oxta-image-large",
+    "oxta-image-native",
+  ])
+    await assert.rejects(set("model", id), /desconhecido/);
+  for (const id of ["oxta-image-small", "oxta-image-medium"]) {
+    await set("model", id);
+    await assert.rejects(set("oxtaVideoInput", "local.webm"), /indisponível/);
+    const text = { type: "text", text: "barco" };
+    for (const item of [
+      "image",
+      "audio",
+      "resource",
+      "resource_link",
+      "file",
+      "video",
+      "unknown",
+      "text",
+    ]) {
+      await assert.rejects(
+        call("session/prompt", {
+          sessionId,
+          prompt: [text, { type: item, data: "AA==", text: "file:///x" }],
+        }),
+        /apenas por texto/,
+      );
+    }
+    await assert.rejects(
+      call("session/prompt", { sessionId, prompt: [text], attachments: [{}] }),
+      /apenas por texto/,
+    );
+    await assert.rejects(prompt("barco"), /instalado|Windows/);
+  }
+});
+test("workers reject references even when called directly", async () => {
+  const { generateImage } = await image;
+  for (const extra of [
+    { reference: Buffer.from("x") },
+    { file: "a" },
+    { attachments: [{}] },
+    { options: { videoInput: "a" } },
+  ])
+    await assert.rejects(generateImage({ prompt: "a", ...extra }), /apenas por texto/);
+});

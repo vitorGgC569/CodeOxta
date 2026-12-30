@@ -152,7 +152,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     // An older server drops the field and probes every provider.
     const config = registry.get(serverEnvironment.configValueAtom(environmentId));
     if (config?.environment.capabilities.modelCatalogRefresh !== true) return;
-    void refreshProviders({ environmentId, input: { modelCatalogOnly: true } });
+    // A manifest refresh alone misses resource changes and recently measured speeds.
+    const local = props.instanceEntries.find((e) => e.enabled && e.driverKind === "oxtainfer");
+    if (local) void refreshProviders({ environmentId, input: { instanceId: local.instanceId } });
+    if (!local || props.instanceEntries.some((e) => e.enabled && e !== local)) {
+      void refreshProviders({ environmentId, input: { modelCatalogOnly: true } });
+    }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server for newly released models on every open; a parent, a keybinding or the palette can open the picker, so no one handler sees them all
   useEffect(() => {
@@ -172,6 +177,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const activeInstanceId = props.activeInstanceId;
   const selectedInstanceOptions = props.modelOptionsByInstance.get(activeInstanceId) ?? [];
+  const mediaSelected =
+    activeEntry?.driverKind === "oxtainfer" && props.model.startsWith("oxta-image-");
   const selectedModel =
     resolveModelPickerSelectedModel({
       driverKind: activeEntry?.driverKind,
@@ -239,7 +246,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
     if (props.disabled) return;
     props.onInstanceModelChange(instanceId, model);
-    if (!docked) {
+    if (
+      !docked ||
+      (props.instanceEntries.some(
+        (e) => e.instanceId === instanceId && e.driverKind === "oxtainfer",
+      ) &&
+        /^oxta-(image|video)-/.test(model))
+    ) {
       setIsMenuOpen(false);
       return;
     }
@@ -351,7 +364,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       {...(docked
         ? {
             docked,
-            onFocusEffort: () => void focusEffort("any"),
+            ...(!mediaSelected ? { onFocusEffort: () => void focusEffort("any") } : {}),
             // Inside the fixed height, so switching to or from a ChatGPT plan never resizes it.
             ...(props.selectedModels === undefined
               ? { listFooter: <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} /> }
@@ -509,19 +522,26 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                   windows shrink it and keep the footer. */}
               <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
                 {picker}
-                <div
-                  data-model-picker-effort
-                  className="flex min-h-0 w-48 flex-col sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:w-full max-sm:border-t max-sm:border-l-0"
-                  onKeyDown={(event) => {
-                    if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey)
-                      return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    searchInputRef.current?.focus();
-                  }}
-                >
-                  {props.effortColumn}
-                </div>
+                {!mediaSelected && (
+                  <div
+                    data-model-picker-effort
+                    className="flex min-h-0 w-48 flex-col sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:w-full max-sm:border-t max-sm:border-l-0"
+                    onKeyDown={(event) => {
+                      if (
+                        event.key !== "ArrowLeft" ||
+                        event.altKey ||
+                        event.ctrlKey ||
+                        event.metaKey
+                      )
+                        return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    {props.effortColumn}
+                  </div>
+                )}
               </div>
               {props.footer}
             </div>

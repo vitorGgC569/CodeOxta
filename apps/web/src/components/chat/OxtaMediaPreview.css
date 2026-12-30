@@ -1,0 +1,56 @@
+[data-oxta-pending-media] {
+  isolation: isolate;
+  background: #111b2c;
+}
+[data-oxta-pending-media]::before,
+[data-oxta-pending-media]::after {
+  content: "";
+  position: absolute;
+  inset: -32%;
+  z-index: -1;
+  pointer-events: none;
+}
+[data-oxta-pending-media]::before {
+  background:
+    radial-gradient(ellipse at 22% 27%, #387f98, transparent 37%),
+    radial-gradient(ellipse at 75% 70%, #58539c, transparent 39%),
+    radial-gradient(ellipse at 24% 90%, #19476b, transparent 45%);
+}
+[data-oxta-pending-media]::after {
+  background: linear-gradient(115deg, transparent 33%, #d7edff14 48%, transparent 63%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-oxta-pending-media]::before {
+    animation: oxta-media-drift 8s ease-in-out infinite alternate;
+  }
+  [data-oxta-pending-media]::after {
+    animation: oxta-media-sweep 3.6s ease-in-out infinite;
+  }
+  [data-oxta-pending-bar] {
+    animation: oxta-media-load 1.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes oxta-media-drift {
+  from {
+    transform: translate(-8%, -6%) rotate(-6deg);
+  }
+  to {
+    transform: translate(7%, 6%) rotate(9deg);
+  }
+}
+@keyframes oxta-media-sweep {
+  from {
+    transform: translateX(-65%);
+  }
+  to {
+    transform: translateX(65%);
+  }
+}
+@keyframes oxta-media-load {
+  from {
+    transform: translateX(-60%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}

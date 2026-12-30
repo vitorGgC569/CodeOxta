@@ -437,7 +437,13 @@ export function resolvePanelFilePath(
     : path;
 }
 
-function ImageDownload({ source }: { source: MediaActionSource }) {
+function GeneratedMediaDownload({
+  source,
+  video = false,
+}: {
+  source: MediaActionSource;
+  video?: boolean;
+}) {
   const gt = useGT();
   const { save, canReadMedia } = useMediaActions(source);
   const [state, setState] = useState<"ready" | "busy" | "error">("ready");
@@ -458,8 +464,12 @@ function ImageDownload({ source }: { source: MediaActionSource }) {
       {state === "error"
         ? gt`Tentar baixar novamente`
         : state === "busy"
-          ? gt`Preparando PNG…`
-          : gt`Baixar PNG`}
+          ? video
+            ? gt`Preparando vídeo…`
+            : gt`Preparando PNG…`
+          : video
+            ? gt`Baixar WebM`
+            : gt`Baixar PNG`}
     </button>
   );
 }
@@ -598,6 +608,12 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     pending: props.pending,
   });
 
+  const generatedPath =
+    resource._tag === "workspace-file" ||
+    resource._tag === "media-file" ||
+    resource._tag === "draft-workspace-file"
+      ? resource.path
+      : "";
   if (props.kind === "video") {
     return (
       <ChatMarkdownVideo
@@ -616,11 +632,9 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     );
   }
 
-  const generated =
-    (resource._tag === "workspace-file" ||
-      resource._tag === "media-file" ||
-      resource._tag === "draft-workspace-file") &&
-    /(?:^|[\\/])oxta-image-(small|medium)-[a-f0-9-]{36}[.]png$/.test(resource.path);
+  const generated = /(?:^|[\\/])oxta-image-(small|medium|large|native)-[a-f0-9-]{36}[.]png$/.test(
+    generatedPath,
+  );
   return (
     <>
       <ChatMarkdownImage
@@ -644,7 +658,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       />
       {generated && src && actionsSource.asset && (
         <span className="block">
-          <ImageDownload source={actionsSource} />
+          <GeneratedMediaDownload source={actionsSource} />
         </span>
       )}
     </>

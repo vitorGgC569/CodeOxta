@@ -1,4 +1,4 @@
-// Local Windows research worker. The text daemon and its signed artifacts are independent.
+// Windows public text-to-image worker. The text daemon and its signed artifacts are independent.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -9,7 +9,6 @@ import * as NodeURL from "node:url";
 
 import { assets, notice } from "./image-sources.mjs";
 
-const engineHash = "9f6952cad3ea18ea8595ccd6a6f0981d62edd2e372e3fc8b31b1a0df1a939159";
 const bundled = NodeURL.fileURLToPath(new URL("../../../../image/", import.meta.url));
 const releaseHash = "9f646892d923fdc382144d91325ccccec42e6fd08c816061256c6e4189d1f516";
 const variants = new Map([
@@ -116,7 +115,7 @@ export async function acquire(file, asset, signal, report) {
   await NodeFSP.rename(partial, file);
 }
 
-async function lock(home) {
+export async function lock(home) {
   const file = NodePath.join(home, "generation.lock");
   for (let i = 0; i < 2; i++) {
     try {
@@ -167,17 +166,19 @@ async function run(exe, home, variant, args, signal, progress, runtime) {
     side = "",
     low = false,
     bad = false,
+    detail = {},
     last = Date.now(),
     stage = "Verificando pesos";
   const abort = () => child.kill();
   signal.addEventListener("abort", abort, { once: true });
   const heartbeat = setInterval(() => {
-    if (Date.now() - last >= 20000) progress(stage + " · em andamento");
+    if (Date.now() - last >= 20000) progress(stage + " · em andamento", detail);
   }, 25000);
-  const update = (text) => {
+  const update = (text, data) => {
+    detail = { ...detail, ...data };
     stage = text;
     last = Date.now();
-    progress(text);
+    progress(text, detail);
   };
   try {
     child.stdout.setEncoding("utf8");
@@ -190,10 +191,10 @@ async function run(exe, home, variant, args, signal, progress, runtime) {
       if (signal.aborted) return;
       if (/insufficient VRAM|out of memory|allocat.*failed|VK_ERROR_OUT_OF/i.test(line)) low = true;
       if (/mismatch|wrong file size|wrong tensor|incorrect hash/i.test(line)) bad = true;
-      const size = /^resolution (\d+x\d+)$/.exec(line);
+      const size = /^resolution (\d+)x(\d+)$/.exec(line);
       if (size) {
-        side = size[1].replace("x", " × ");
-        update("Preparando " + side);
+        side = size[1] + " × " + size[2];
+        update("Preparando " + side, { width: Number(size[1]), height: Number(size[2]) });
       }
       const sample = /^sampling (\d+)\/(\d+)$/.exec(line);
       if (sample)
@@ -201,6 +202,7 @@ async function run(exe, home, variant, args, signal, progress, runtime) {
           sample[1] === sample[2]
             ? "Finalizando PNG"
             : "Gerando " + side + " · " + sample[1] + "/" + sample[2],
+          { step: Number(sample[1]), steps: Number(sample[2]) },
         );
     });
     const code = await new Promise((resolve, reject) => {
@@ -227,7 +229,23 @@ async function run(exe, home, variant, args, signal, progress, runtime) {
   }
 }
 
-export async function generateImage({ model, cwd, prompt, options, signal, progress }) {
+export function requireTextOnly(input) {
+  const allowed = ["model", "cwd", "prompt", "options", "signal", "progress", "seconds"];
+  if (
+    Object.keys(input).some((k) => !allowed.includes(k)) ||
+    typeof input.prompt !== "string" ||
+    (input.options != null &&
+      (typeof input.options !== "object" ||
+        Array.isArray(input.options) ||
+        Object.keys(input.options).some((k) => !["imageSize", "imageSteps"].includes(k))))
+  ) {
+    throw new Error("Geração apenas por texto. Remova os anexos.");
+  }
+}
+
+export async function generateImage(input) {
+  requireTextOnly(input);
+  const { model, cwd, prompt, options, signal, progress } = input;
   check(isImage(model), "Modelo de imagem desconhecido.");
   const variant = variants.get(model);
   const { imageSize, imageSteps } = imageOptions(options);
@@ -245,8 +263,7 @@ export async function generateImage({ model, cwd, prompt, options, signal, progr
   );
   const home = NodePath.join(process.env.LOCALAPPDATA, "OxtaInfer", "image-lab");
   const weights = NodePath.join(home, "weights");
-  const packaged = !!(await exists(bundled));
-  const root = packaged ? bundled : home;
+  const root = bundled;
   const exe = NodePath.join(root, "bin", "oxta-image.exe");
   const runtime = NodePath.join(root, "runtime");
   const seed = NodeCrypto.randomInt(0x100000000);
@@ -259,10 +276,7 @@ export async function generateImage({ model, cwd, prompt, options, signal, progr
       (await exists(exe)) && (await exists(NodePath.join(runtime, "stable-diffusion.dll"))),
       "O módulo local de imagem ainda não está instalado neste computador.",
     );
-    check(
-      (await hash(exe, signal)) === (packaged ? releaseHash : engineHash),
-      "A versão do motor de imagem não confere.",
-    );
+    check((await hash(exe, signal)) === releaseHash, "A versão do motor de imagem não confere.");
     await NodeFSP.mkdir(home, { recursive: true });
     check((await exists(cwd))?.isDirectory(), "Escolha uma pasta de trabalho disponível.");
     unlock = await lock(home);
@@ -287,7 +301,7 @@ export async function generateImage({ model, cwd, prompt, options, signal, progr
       await acquire(NodePath.join(weights, file), asset, signal, (n, total) => {
         const pct = Math.floor((100 * n) / total);
         if (pct !== last) {
-          progress("Baixando " + label + " · " + pct + "%");
+          progress("Baixando " + label + " · " + pct + "%", { download: pct });
           last = pct;
         }
       });
@@ -321,11 +335,12 @@ export async function generateImage({ model, cwd, prompt, options, signal, progr
       ],
       signal,
       progress,
-      packaged ? runtime : undefined,
+      runtime,
     );
     const g = r.generation;
     check(
-      (!packaged || (r.model === "OXTA Image" && r.version === "2.1")) &&
+      r.model === "OXTA Image" &&
+        r.version === "2.1" &&
         r.variant === variant &&
         g.seed === seed &&
         g.steps === Number(imageSteps) &&
@@ -350,7 +365,7 @@ export async function generateImage({ model, cwd, prompt, options, signal, progr
       await NodeFSP.unlink(output).catch(() => {});
       throw error;
     }
-    return { name, side: g.width };
+    return { name, side: g.width, height: g.height };
   } catch (e) {
     if (signal.aborted) throw signal.reason;
     if (e instanceof ImageFailure) throw e;

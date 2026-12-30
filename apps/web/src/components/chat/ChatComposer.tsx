@@ -1385,9 +1385,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
-  const imageMode =
-    selectedProvider === "oxtainfer" &&
-    (selectedModel === "oxta-image-small" || selectedModel === "oxta-image-medium");
+  const imageMode = selectedProvider === "oxtainfer" && selectedModel.startsWith("oxta-image-");
+  const mediaOnly = imageMode;
   const [imageDraft, setImageDraft] = useState({
     key: "",
     settings: imageDefaults,
@@ -1402,6 +1401,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : imageDefaults;
   const sendDisabledReason =
     externalSendDisabledReason ??
+    (mediaOnly &&
+    (composerImages.length || composerFiles.length || activeEditingQueuedAttachments?.length)
+      ? gt`Esta versão gera mídia apenas a partir de texto. Remova os anexos.`
+      : null) ??
     (imageMode && !validImageSteps(imageSettings.imageSteps)
       ? gt`Informe um número inteiro de 1 a 500 passos.`
       : null) ??
@@ -1686,6 +1689,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showComposerTopDrawer = pendingUserInputs.length > 0;
   const showCollapsedMobilePromptRow = isComposerCollapsedMobile;
   const showComposerAttachAction =
+    !mediaOnly &&
     fileStagingLimit !== null &&
     (!activePendingProgress ||
       (supportsQuestionAttachments &&
@@ -4011,6 +4015,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
 
   const addComposerAttachmentsAndFocus = (files: File[]) => {
+    if (mediaOnly) return;
     if (speechInput.freezesEditor) return;
     const draftKey = attachmentTargetKeyRef.current;
     // Inserting a chip refocuses the editor after the draft renders. Intake can finish after a
@@ -4421,6 +4426,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event.preventDefault();
       return;
     }
+    if (mediaOnly) {
+      if (event.clipboardData.files.length) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     const bypassAutoAttachment = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
     const routed = routeComposerPaste(event.clipboardData, bypassAutoAttachment, readClipboard, {
       trusted: event.isTrusted,
@@ -4697,8 +4709,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         composerEditorRef.current?.focusAt(cursor);
       },
       addDroppedFiles: addComposerAttachmentsAndFocus,
-      acceptsNewAttachments: !speechInput.freezesEditor,
+      acceptsNewAttachments: !mediaOnly && !speechInput.freezesEditor,
       attachFilesToThread: (threadRef, files, options) => {
+        if (mediaOnly) return null;
         if (!composerBelongsToThread(threadRef)) return null;
         const draftKey = attachmentTargetKeyRef.current;
         // A preview read already claimed this draft before dictation locked new edits.
@@ -4713,6 +4726,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       getAttachmentTargetKey: () => attachmentTargetKeyRef.current,
       attachmentLimitFor: (threadRef, file) => {
+        if (mediaOnly) return null;
         if (!composerBelongsToThread(threadRef)) return null;
         // Images are compressed during intake, so only the app ceiling applies before reading.
         if (classifyComposerAttachmentFile(file) !== "file") {
@@ -4723,6 +4737,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           : { maxBytes: fileStagingLimit, indirectRoute: indirectUploadRoute };
       },
       attachLocalFilePathToThread: (threadRef, path) => {
+        if (mediaOnly) return null;
         if (speechInput.freezesEditor || !composerBelongsToThread(threadRef)) return null;
         // The caller can upload instead, so the backend must be known to share this disk.
         if (resolveFolderTarget(false) === "remote") return Promise.resolve(false);
@@ -4734,15 +4749,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           return result.insertedCount > 0;
         });
       },
-      addDroppedFolders: addComposerFoldersStable,
+      addDroppedFolders: (files) => {
+        if (!mediaOnly) addComposerFoldersStable(files);
+      },
       hasPendingAttachments: () =>
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
         pendingDraftWork.has(attachmentTargetKey),
       insertTextAtEnd: insertComposerTextAtEndStable,
       pasteTextAtEnd: (clipboardData, options) => {
+        if (mediaOnly && clipboardData.files.length) return false;
         if (!canInsertComposerText) return false;
         const shortcutArmed = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
-        const bypassAutoAttachment = options.bypassAutoAttachment || shortcutArmed;
+        const bypassAutoAttachment = mediaOnly || options.bypassAutoAttachment || shortcutArmed;
         const routed = routeComposerPasteStable(
           clipboardData,
           bypassAutoAttachment,
@@ -4987,6 +5005,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
     }),
     [
+      mediaOnly,
       activeThread,
       activeThreadId,
       addComposerAttachments,
@@ -5180,6 +5199,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onComposerMentionDragLeaveCapture(event);
       }}
       onDropCapture={(event) => {
+        if (mediaOnly && event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (isInsideRestingComposerControlScope(event.target)) return;
         composerMentionDragHandlers.onDrop(event);
       }}
@@ -5256,6 +5280,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            {mediaOnly && (
+              <div
+                data-oxta-media-profile="oxta-media-public-v1"
+                className="px-3 pt-2 text-xs text-muted-foreground"
+              >
+                <T>Geração somente por texto · Sem anexos</T>
+              </div>
+            )}
             {imageMode && !showCollapsedMobilePromptRow && (
               <OxtaImageControls
                 value={imageSettings}
@@ -5495,7 +5527,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
                               : imageMode
-                                ? gt`Descreva a imagem que você quer criar…`
+                                ? gt`Descreva a imagem…`
                                 : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={

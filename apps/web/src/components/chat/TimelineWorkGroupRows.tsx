@@ -1,3 +1,4 @@
+import { OxtaMediaPreview, isOxtaMedia } from "./OxtaMediaPreview";
 import { OxtaWritePreview, isOxtaPreview } from "./OxtaWritePreview";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import {
@@ -719,6 +720,20 @@ export function LiveWorkEntryTimelineRow({
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
   const item = row.entry.projectedItem?.item;
+  if (
+    row.active &&
+    item?.type === "dynamic_tool" &&
+    (item.status === "running" || item.status === "pending") &&
+    isOxtaMedia(item.input)
+  ) {
+    return (
+      <OxtaMediaPreview
+        key={item.id}
+        preview={item.input}
+        onInterrupt={ctx.onInterruptGeneration ?? null}
+      />
+    );
+  }
   if (
     row.active &&
     item?.type === "dynamic_tool" &&

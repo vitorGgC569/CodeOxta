@@ -2,7 +2,7 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { memo, type Dispatch, type SetStateAction, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
-import { PlusIcon, StarIcon } from "lucide-react";
+import { PlusIcon, StarIcon, MessageSquareTextIcon, ImageIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -43,6 +43,12 @@ function describeUnavailableInstance(
         : msg`${{ label }}: Not ready.`,
   );
 }
+
+const categoryIcons = {
+  Linguagem: MessageSquareTextIcon,
+  Imagem: ImageIcon,
+};
+export type OxtaCategory = keyof typeof categoryIcons;
 
 const PICKER_TOOLTIP_SIDE = "left" as const;
 const PICKER_TOOLTIP_SIDE_OFFSET = 8;
@@ -147,6 +153,9 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   /** Resolved over the picker's full instance list, so the rail matches the rows and trigger. */
   badgeTextByInstanceId: ReadonlyMap<ProviderInstanceId, string>;
   showFavorites?: boolean;
+  categories?: ReadonlyMap<ProviderInstanceId, readonly OxtaCategory[]>;
+  selectedCategory?: OxtaCategory;
+  onSelectCategory?: (id: ProviderInstanceId, category: OxtaCategory) => void;
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>;
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>;
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
@@ -166,7 +175,11 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
     }
     const selectedItem = Array.from(
       content.querySelectorAll<HTMLElement>("[data-model-picker-provider]"),
-    ).find((item) => item.dataset.modelPickerProvider === props.selectedInstanceId);
+    ).find(
+      (item) =>
+        item.dataset.modelPickerProvider === props.selectedInstanceId &&
+        (!item.dataset.category || item.dataset.category === props.selectedCategory),
+    );
     if (!selectedItem) {
       setSelectedIndicatorTop(null);
       return;
@@ -176,6 +189,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
     // Adding, removing or reordering providers moves the selected item, so the indicator re-measures.
     props.instanceEntries,
     props.selectedInstanceId,
+    props.selectedCategory,
+    props.categories,
     showFavorites,
   ]);
 
@@ -233,22 +248,71 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             </>
           ) : null}
 
-          {props.instanceEntries.map((entry) => (
-            <ModelPickerSidebarItem
-              key={entry.instanceId}
-              entry={entry}
-              instanceEntries={props.instanceEntries}
-              badgeText={props.badgeTextByInstanceId.get(entry.instanceId)}
-              selected={props.selectedInstanceId === entry.instanceId}
-              hovered={hoveredInstanceId === entry.instanceId}
-              disabledInstanceIds={props.disabledInstanceIds}
-              selectableUnavailableInstanceIds={props.selectableUnavailableInstanceIds}
-              getDisabledInstanceTooltip={props.getDisabledInstanceTooltip}
-              messageResolver={m}
-              onSelectInstance={props.onSelectInstance}
-              setHoveredInstanceId={setHoveredInstanceId}
-            />
-          ))}
+          {props.instanceEntries.map((entry) => {
+            const categories = props.categories?.get(entry.instanceId);
+            if (
+              categories &&
+              !props.disabledInstanceIds?.has(entry.instanceId) &&
+              isProviderInstancePickerReady(entry)
+            ) {
+              return categories.map((category) => {
+                const Icon = categoryIcons[category];
+                const selected =
+                  props.selectedInstanceId === entry.instanceId &&
+                  category === props.selectedCategory;
+                const label = entry.displayName + " · " + category;
+                return (
+                  <div
+                    key={entry.instanceId + category}
+                    className="relative w-full"
+                    data-model-picker-provider={entry.instanceId}
+                    data-category={category}
+                  >
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Toolbar.Button
+                            className={cn(
+                              RAIL_BUTTON_CLASS_NAME,
+                              selected ? "text-primary bg-primary/10" : "text-muted-foreground",
+                            )}
+                            type="button"
+                            aria-label={label}
+                            aria-pressed={selected}
+                            onClick={() => props.onSelectCategory?.(entry.instanceId, category)}
+                          >
+                            <Icon className="size-4.5" aria-hidden />
+                          </Toolbar.Button>
+                        }
+                      />
+                      <TooltipPopup
+                        side={PICKER_TOOLTIP_SIDE}
+                        sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
+                      >
+                        {label}
+                      </TooltipPopup>
+                    </Tooltip>
+                  </div>
+                );
+              });
+            }
+            return (
+              <ModelPickerSidebarItem
+                key={entry.instanceId}
+                entry={entry}
+                instanceEntries={props.instanceEntries}
+                badgeText={props.badgeTextByInstanceId.get(entry.instanceId)}
+                selected={props.selectedInstanceId === entry.instanceId}
+                hovered={hoveredInstanceId === entry.instanceId}
+                disabledInstanceIds={props.disabledInstanceIds}
+                selectableUnavailableInstanceIds={props.selectableUnavailableInstanceIds}
+                getDisabledInstanceTooltip={props.getDisabledInstanceTooltip}
+                messageResolver={m}
+                onSelectInstance={props.onSelectInstance}
+                setHoveredInstanceId={setHoveredInstanceId}
+              />
+            );
+          })}
         </div>
       </div>
       {props.onAddProvider ? (

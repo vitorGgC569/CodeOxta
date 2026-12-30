@@ -8,6 +8,9 @@
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$Gate = Join-Path $PSScriptRoot "public-media.cjs"
+& node $Gate --source
+if ($LASTEXITCODE) { throw "Public media source check failed" }
 if (!$DependencyRoot) { $DependencyRoot = $RepoRoot }
 $OutRoot = Join-Path $RepoRoot "dist-friend"
 if ($OutputRoot) {
@@ -368,6 +371,8 @@ $enc = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText("$Stage\Baixar-OXTA-Classic.bat", ($DownloadBat -replace "`r?`n", "`r`n"), $enc)
 [System.IO.File]::WriteAllText("$Stage\LEIA-ME.txt", ($Readme -replace "`r?`n", "`r`n"), $enc)
 
+& node $Gate --seal $Stage
+if ($LASTEXITCODE) { throw "Invalid Public payload" }
 Write-Host "[OK] Staged $Stage" -ForegroundColor Green
 
 if (-not $SkipZip) {
@@ -380,7 +385,14 @@ if (-not $SkipZip) {
     } finally {
         Pop-Location
     }
+    try {
+        & "$PSScriptRoot/verify-public-zip.ps1" -Archive $ZipPath -Stage $Stage
+    } catch {
+        Rename-Item -LiteralPath $ZipPath -NewName ("REJECTED-" + [Guid]::NewGuid() + ".invalid")
+        throw
+    }
     $szMB = [math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
     $hash = (Get-FileHash $ZipPath -Algorithm SHA256).Hash
+    Set-Content -Encoding ASCII -LiteralPath "$ZipPath.sha256" -Value "$hash  CodeOxta-Portable-Win64.zip"
     Write-Host "[OK] Created $ZipPath ($szMB MB, SHA256=$hash)" -ForegroundColor Green
 }

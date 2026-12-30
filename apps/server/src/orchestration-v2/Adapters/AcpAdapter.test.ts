@@ -3558,6 +3558,38 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("OXTA Public rejects media attachments before resolving their paths", () =>
+    Effect.gen(function* () {
+      const acp = yield* openAcpHarness({
+        flavor: { driver: ProviderDriverKind.make("oxtainfer") },
+        runtime: { onPrompt: () => Effect.succeed(END_TURN) },
+      });
+      const input = yield* acp.turnInputFor(acp.thread.currentProviderThread(), "Teste", 1);
+      for (const model of ["oxta-video-medium", "oxta-image-small"]) {
+        const error = yield* Effect.flip(
+          acp.harness.session.startTurn({
+            ...input,
+            modelSelection: { ...input.modelSelection, model },
+            message: {
+              ...input.message,
+              attachments: [
+                {
+                  type: "file",
+                  name: "test.pdf",
+                  mimeType: "application/pdf",
+                  sizeBytes: 10,
+                  id: "test",
+                },
+              ],
+            },
+          }),
+        );
+        assert.equal(error._tag, "ProviderAdapterTurnStartError");
+        assert.include(JSON.stringify(error), "Remova os anexos");
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "OXTA restores text only once on a cold load and treats a resumable cutoff as a pause",
     () =>

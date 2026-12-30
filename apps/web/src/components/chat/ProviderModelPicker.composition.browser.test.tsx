@@ -11,9 +11,17 @@ import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { PortalContainerContext } from "../ui/portal-container";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
-const instanceId = ProviderInstanceId.make("codex");
-
-function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig }) {
+function Picker({
+  keybindings = [],
+  oxta = false,
+  hideMedium = false,
+}: {
+  keybindings?: ResolvedKeybindingsConfig;
+  oxta?: boolean;
+  hideMedium?: boolean;
+}) {
+  const driver = oxta ? "oxtainfer" : "codex";
+  const instanceId = ProviderInstanceId.make(driver);
   const [model, setModel] = useState("original");
   return (
     <>
@@ -26,7 +34,7 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
         instanceEntries={deriveProviderInstanceEntries([
           {
             instanceId,
-            driver: ProviderDriverKind.make("codex"),
+            driver: ProviderDriverKind.make(driver),
             enabled: true,
             installed: true,
             version: null,
@@ -44,8 +52,33 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
             [
               instanceId,
               [
-                { slug: "original", name: "Original model" },
-                { slug: "target", name: "Target model" },
+                {
+                  slug: "original",
+                  name: "Original model",
+                  ...(oxta
+                    ? {
+                        hardwareHint: {
+                          level: "verySlow" as const,
+                          detail: "4,85 tokens/s medidos neste computador.",
+                        },
+                      }
+                    : {}),
+                },
+                ...(oxta
+                  ? [{ slug: "oxta-image-small", name: "OXTA Image Small", hardwareRank: 2 }]
+                  : []),
+                { slug: "target", name: "Target model", hardwareRank: 1 },
+                ...(oxta
+                  ? hideMedium
+                    ? []
+                    : [
+                        {
+                          slug: "oxta-image-medium",
+                          name: "OXTA Image Medium",
+                          hardwareRank: 1,
+                        },
+                      ]
+                  : []),
               ],
             ],
           ])
@@ -56,6 +89,79 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
     </>
   );
 }
+
+it("pins one compatible model per category without switching the current model", async () => {
+  await using screen = await render(<Picker oxta />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  const first = () => page.getByRole("option").first().element().textContent;
+  await expect.poll(first).toMatch(/Target model.*Recomendado/);
+  await expect
+    .element(page.getByText("Muito lento"))
+    .toHaveAttribute("aria-label", "Muito lento. 4,85 tokens/s medidos neste computador.");
+  await expect
+    .element(screen.getByRole("status", { name: "Selected model" }))
+    .toHaveTextContent("original");
+  await page.getByRole("button", { name: /· Imagem$/ }).click();
+  await expect.poll(first).toMatch(/Image Medium.*Recomendado/);
+  expect(page.getByRole("option", { name: /Image Small/ }).element().textContent).not.toContain(
+    "Recomendado",
+  );
+  await expect.element(page.getByRole("button", { name: /· Vídeo$/ })).not.toBeInTheDocument();
+  await page.getByPlaceholder("Search models...").fill("Image Small");
+  await expect.poll(first).toContain("Image Small");
+  expect(first()).not.toContain("Recomendado");
+});
+
+it("promotes the next visible compatible model and preserves favorites", async () => {
+  await using screen = await render(<Picker oxta hideMedium />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  await page.getByRole("button", { name: /· Imagem$/ }).click();
+  await expect
+    .poll(() => page.getByRole("option").first().element().textContent)
+    .toMatch(/Image Small.*Recomendado/);
+  await page.getByRole("button", { name: "Favorites", exact: true }).click();
+  await expect.element(page.getByText("Recomendado")).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("status", { name: "Selected model" }))
+    .toHaveTextContent("original");
+});
+
+it("groups OXTA options without adding choices or changing keyboard search", async () => {
+  await using screen = await render(<Picker oxta />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await expect.element(page.getByText("Linguagem", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Target model/ })).toBeVisible();
+  await expect.element(page.getByText("OXTA Image Medium")).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /· Imagem$/ }).click();
+  await expect.element(page.getByRole("option", { name: /OXTA Image Small/ })).toBeVisible();
+  await search.fill("Image Medium");
+  await expect.element(page.getByText("Imagem", { exact: true })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByRole("status", { name: "Selected model" }))
+    .toHaveTextContent("oxta-image-medium");
+});
+
+it("reopens the image category and keeps favorites reachable", async () => {
+  await using screen = await render(<Picker oxta />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  await page.getByRole("button", { name: /· Imagem$/ }).click();
+  await page.getByRole("option", { name: /OXTA Image Medium/ }).click();
+  await expect
+    .element(screen.getByRole("status", { name: "Selected model" }))
+    .toHaveTextContent("oxta-image-medium");
+  await page.getByRole("button", { name: "Fallback model: OXTA Image Medium" }).click();
+  await expect
+    .element(page.getByRole("button", { name: /· Imagem$/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Favorites", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Favorites", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /· Linguagem$/ }).click();
+  await expect.element(page.getByRole("option", { name: /Target model/ })).toBeVisible();
+});
 
 it("keeps composition keys out of model selection and dismissal", async () => {
   await using screen = await render(<Picker />);
@@ -138,4 +244,20 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
   expect(wheel(popout.document.body)).toBe(false);
   expect(popout.document.body.style.overflow).toBe("");
+});
+
+it("exposes public image generation without video catalog", async () => {
+  await using screen = await render(<Picker oxta />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  await page.getByRole("button", { name: /· Imagem$/ }).click();
+  for (const name of ["Small", "Medium"]) {
+    await expect
+      .element(page.getByRole("option", { name: new RegExp("OXTA Image " + name) }))
+      .toBeVisible();
+  }
+  await expect.element(page.getByRole("button", { name: /· Vídeo$/ })).not.toBeInTheDocument();
+  await page.getByRole("option", { name: /OXTA Image Medium/ }).click();
+  await expect
+    .element(screen.getByRole("status", { name: "Selected model" }))
+    .toHaveTextContent("oxta-image-medium");
 });

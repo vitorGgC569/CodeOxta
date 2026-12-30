@@ -129,7 +129,7 @@ const applyOxtaModelSelection = Effect.fn("OxtaInferAdapter.applyModelSelection"
   }) {
     const requested = input.modelSelection.model.trim() || OXTAINFER_DEFAULT_MODEL_SLUG;
     yield* input.runtime.setConfigOption("model", requested, { allowUnlistedValue: true });
-    if (requested === "oxta-image-small" || requested === "oxta-image-medium") {
+    if (requested.startsWith("oxta-image-")) {
       const settings = Object.fromEntries(
         (input.modelSelection.options ?? [])
           .filter(({ id }) => id === "imageSize" || id === "imageSteps")

@@ -1,5 +1,7 @@
 import * as NodeURL from "node:url";
+import * as NodeOS from "node:os";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
+import { hardwareAdvice, readSpeeds, type Advice, type MachineProfile } from "./recommendations.ts";
 import type { OxtaInferSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -31,7 +33,9 @@ const OXTAINFER_MODEL_CAPABILITIES = createModelCapabilities({
 
 const DIRECT_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const capabilitiesFor = (id: string) =>
-  id.startsWith("oxta-image-") || ["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id)
+  id.startsWith("oxta-video-") ||
+  id.startsWith("oxta-image-") ||
+  ["oxta-compact", "qwen3-4b", "muse-glimmer-1.5-30b"].includes(id)
     ? DIRECT_CAPABILITIES
     : OXTAINFER_MODEL_CAPABILITIES;
 
@@ -113,6 +117,9 @@ export function normalizeDaemonUrl(url: string | undefined, envUrl?: string | un
 }
 
 interface DaemonModelEntry {
+  readonly arch_supported?: boolean;
+  readonly device_supported?: boolean;
+  readonly negotiated_max_ctx?: number;
   readonly id: string;
   readonly label?: string;
   readonly is_default?: boolean;
@@ -130,18 +137,20 @@ const buildModels = (
 ): ReadonlyArray<ServerProviderModel> => {
   const baseEntries =
     liveModels && liveModels.length > 0
-      ? liveModels.map((m) => {
-          const fallback = catalogEntry(m.id);
-          const slug = fallback?.id ?? m.id;
-          const baseLabel = fallback?.label ?? m.label ?? m.id;
-          return {
-            slug,
-            name: baseLabel,
-            isCustom: false,
-            isDefault: m.is_default === true || fallback?.isDefault === true,
-            capabilities: capabilitiesFor(slug),
-          };
-        })
+      ? liveModels
+          .filter((m) => !m.id.startsWith("oxta-video-") && !m.id.startsWith("oxta-image-"))
+          .map((m) => {
+            const fallback = catalogEntry(m.id);
+            const slug = fallback?.id ?? m.id;
+            const baseLabel = fallback?.label ?? m.label ?? m.id;
+            return {
+              slug,
+              name: baseLabel,
+              isCustom: false,
+              isDefault: m.is_default === true || fallback?.isDefault === true,
+              capabilities: capabilitiesFor(slug),
+            };
+          })
       : OXTAINFER_DEFAULT_CATALOG.map((m) => ({
           slug: m.id,
           name: m.label,
@@ -166,7 +175,7 @@ const buildModels = (
     baseEntries,
     settings.customModels,
     OXTAINFER_MODEL_CAPABILITIES,
-  );
+  ).filter((m) => !m.isCustom || !/^oxta-(image|video)-/i.test(m.slug));
 };
 
 const snapshot = (
@@ -174,13 +183,17 @@ const snapshot = (
   checkedAt: string,
   probe: ProviderProbeResult,
   liveModels?: ReadonlyArray<DaemonModelEntry>,
+  advice: ReadonlyMap<string, Advice> = new Map(),
 ): ServerProviderDraft => ({
   ...buildServerProvider({
     driver: OXTAINFER_DRIVER_KIND,
     presentation: oxtaPresentation,
     enabled: settings.enabled,
     checkedAt,
-    models: buildModels(settings, liveModels),
+    models: buildModels(settings, liveModels).map((model) => {
+      const hint = advice.get(catalogEntry(model.slug)?.publicId ?? model.slug);
+      return !model.isCustom && hint ? { ...model, ...hint } : model;
+    }),
     probe,
   }),
   supportsTextGeneration: false,
@@ -277,10 +290,11 @@ export const checkOxtaInferProviderStatus = Effect.fn("checkOxtaInferProviderSta
   const binaryPath = yield* resolveOxtaBinaryPath(settings);
   const exists = yield* fileSystem.exists(binaryPath).pipe(Effect.orElseSucceed(() => false));
   const daemonUrl = normalizeDaemonUrl(settings.daemonUrl, envDaemonUrl);
-  const [modelsPayload, liveStatus] = yield* Effect.all(
+  const [modelsPayload, liveStatus, hardware] = yield* Effect.all(
     [
       fetchDaemonJson<{ models?: ReadonlyArray<DaemonModelEntry> }>(`${daemonUrl}/api/models`),
       fetchDaemonJson<DaemonStatus>(`${daemonUrl}/api/status`),
+      fetchDaemonJson<MachineProfile>(`${daemonUrl}/api/hardware`),
     ],
     { concurrency: "unbounded" },
   );
@@ -306,6 +320,16 @@ export const checkOxtaInferProviderStatus = Effect.fn("checkOxtaInferProviderSta
     });
   }
 
+  const environment = yield* HostProcess.Environment;
+  // /api/hardware reports RAM at calibration time. Only the local Windows daemon
+  // shares the server's live physical-memory reading.
+  const localWindows =
+    (yield* HostProcess.Platform) === "win32" &&
+    /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(daemonUrl);
+  const machine =
+    hardware && localWindows
+      ? { ...hardware, ram_available_mib: Math.floor(NodeOS.freemem() / 1048576) }
+      : hardware;
   const statusMessage = liveModels
     ? formatDaemonMessage(liveStatus)
     : "Pronto · daemon inicia automaticamente ao enviar mensagem.";
@@ -324,5 +348,21 @@ export const checkOxtaInferProviderStatus = Effect.fn("checkOxtaInferProviderSta
       ...(statusMessage ? { message: statusMessage } : {}),
     },
     liveModels,
+    hardwareAdvice(
+      liveStatus ? machine : undefined,
+      (liveModels ?? []).map((m) => ({ ...m, id: catalogEntry(m.id)?.publicId ?? m.id })),
+      liveStatus?.adapter_name,
+      yield* Effect.promise(() =>
+        readSpeeds(
+          environment.LOCALAPPDATA,
+          daemonUrl,
+          liveStatus?.version,
+          liveStatus?.adapter_name ||
+            (Array.isArray(hardware?.adapters)
+              ? hardware.adapters.find((a) => a?.device_type === "discrete")?.name
+              : undefined),
+        ),
+      ),
+    ),
   );
 });

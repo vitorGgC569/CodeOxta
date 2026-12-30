@@ -12650,6 +12650,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         const startTurnUnlocked = Effect.fn("AcpAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            // Reject before any file can be turned into a path, extracted text or a restart.
+            if (
+              driver === "oxtainfer" &&
+              turnInput.message.attachments.length > 0 &&
+              /^oxta-(image|video)-/i.test(turnInput.modelSelection.model)
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail:
+                  "Esta versão gera mídia apenas a partir de texto. Remova os anexos. [OXTA_PUBLIC_TEXT_ONLY]",
+              });
+            }
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -13891,6 +13903,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : {}),
           steerTurn: Effect.fn("AcpAdapter.steerTurn")(
             function* (turnInput) {
+              // Reject before any file can be turned into a path, extracted text or a restart.
+              if (
+                driver === "oxtainfer" &&
+                turnInput.message.attachments.length > 0 &&
+                /^oxta-(image|video)-/i.test((yield* Ref.get(activeSelection))?.model ?? "")
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver,
+                  detail:
+                    "Esta versão gera mídia apenas a partir de texto. Remova os anexos. [OXTA_PUBLIC_TEXT_ONLY]",
+                });
+              }
               if (steersWithPrompt) return yield* steerWithPrompt(turnInput);
               const steering = flavor.steering;
               // A text-only steer leaves attachments to the orchestrator's restart.

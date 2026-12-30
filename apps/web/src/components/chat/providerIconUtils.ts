@@ -8,6 +8,8 @@ export type ModelEsque = {
   subProvider?: string | undefined;
   aliases?: ReadonlyArray<string> | undefined;
   isDefault?: boolean | undefined;
+  hardwareRank?: number | undefined;
+  hardwareHint?: import("@t3tools/contracts/server").ServerProviderModel["hardwareHint"];
   badge?: "new" | undefined;
   isLegacy?: boolean | undefined;
   notice?: string | undefined;

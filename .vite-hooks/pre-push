@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node scripts/public-media.cjs --pre-push

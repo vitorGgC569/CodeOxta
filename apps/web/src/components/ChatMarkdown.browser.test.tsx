@@ -23,6 +23,9 @@ const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
 const parsedSources = vi.hoisted(() => [] as string[]);
 const resolvedFaviconUrls = vi.hoisted(() => new Set<string>());
 const nativeFileDrag = vi.hoisted(() => ({ enabled: false }));
+// The browser fixture has no signing server. Keep unrelated asset hooks unchanged.
+vi.mock(import("../assets/assetUrls"), async (original) => original());
+
 vi.mock(import("@t3tools/shared/favicon"), async (original) => {
   const actual = await original();
   return {

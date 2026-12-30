@@ -28,7 +28,7 @@ import {
 } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
-import { ModelPickerSidebar } from "./ModelPickerSidebar";
+import { ModelPickerSidebar, type OxtaCategory } from "./ModelPickerSidebar";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
 import {
@@ -82,6 +82,8 @@ type ModelPickerItem = {
   name: string;
   shortName?: string;
   subProvider?: string;
+  hardwareRank?: number;
+  hardwareHint?: ModelEsque["hardwareHint"];
   badge?: "new";
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
@@ -178,6 +180,9 @@ const EMPTY_MODEL_JUMP_LABELS = new Map<string, string>();
 const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 // Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
 const ROW_UNITS = 8;
+const CATEGORY_UNITS = 6;
+const categoryOf = (slug: string): OxtaCategory =>
+  slug.startsWith("oxta-image-") ? "Imagem" : "Linguagem";
 const ROW_SEPARATOR_UNITS = 0.5;
 const LIST_CHROME_UNITS = 15.5;
 
@@ -620,6 +625,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           name: model.name,
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          ...(model.hardwareRank ? { hardwareRank: model.hardwareRank } : {}),
+          ...(entry.driverKind === "oxtainfer" && model.hardwareHint
+            ? { hardwareHint: model.hardwareHint }
+            : {}),
           ...(model.badge ? { badge: model.badge } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.notice ? { notice: model.notice } : {}),
@@ -639,6 +648,24 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return out;
   })();
 
+  // Rank after user visibility settings, before search. Hiding a recommended model
+  // allows the next compatible entry to take its place, without changing selection.
+  const recommended = new Set<ModelPickerItem>();
+  const winners = new Map<string, ModelPickerItem>();
+  for (const item of flatModels) {
+    if (
+      item.driverKind !== "oxtainfer" ||
+      !item.hardwareRank ||
+      item.isUnavailable ||
+      getModelDisabledReason?.(item.instanceId, item.slug)
+    )
+      continue;
+    const key = JSON.stringify([item.instanceId, categoryOf(item.slug)]);
+    const best = winners.get(key);
+    if (!best || item.hardwareRank < (best.hardwareRank ?? Infinity)) winners.set(key, item);
+  }
+  for (const item of winners.values()) recommended.add(item);
+
   const subProvidersByInstance = new Map(
     instanceEntries.flatMap((entry) =>
       entry.snapshot.subProviders?.length
@@ -648,6 +675,24 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
+  const [category, setCategory] = useState<OxtaCategory>(() => categoryOf(activeModelSlug));
+  const categories = new Map<ProviderInstanceId, OxtaCategory[]>();
+  for (const entry of instanceEntries) {
+    if (entry.driverKind !== "oxtainfer" || !isProviderInstancePickerReady(entry)) continue;
+    const available = new Set(
+      flatModels.filter((m) => m.instanceId === entry.instanceId).map((m) => categoryOf(m.slug)),
+    );
+    const ordered: OxtaCategory[] = ["Linguagem", "Imagem"];
+    if (available.size > 1)
+      categories.set(
+        entry.instanceId,
+        ordered.filter((c) => available.has(c)),
+      );
+  }
+  const choices =
+    selectedInstanceId === "favorites" ? undefined : categories.get(selectedInstanceId);
+  const selectedCategory = choices?.includes(category) ? category : (choices?.[0] ?? category);
+  const showCategories = !isSearching && !!choices;
   // Fit the tallest tab so switching tabs never resizes the popup and moves the rail under the cursor.
   const tallestTabUnits = (() => {
     const unitsByTab = new Map<ProviderInstanceId | "favorites", number>();
@@ -672,6 +717,17 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     for (const instanceId of tabsWithLegacyRow) addRow(instanceId);
     for (const [instanceId, subProviders] of subProvidersByInstance) {
       for (const _subProvider of subProviders) addRow(instanceId);
+    }
+    for (const [instance, groups] of categories) {
+      const largest = Math.max(
+        ...groups.map(
+          (c) =>
+            flatModels.filter(
+              (model) => model.instanceId === instance && categoryOf(model.slug) === c,
+            ).length,
+        ),
+      );
+      unitsByTab.set(instance, CATEGORY_UNITS + largest * (ROW_UNITS + ROW_SEPARATOR_UNITS));
     }
     return Math.max(0, ...unitsByTab.values());
   })();
@@ -706,13 +762,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const showSidebar = !isSearching && sidebarInstanceEntries.length > 0;
   const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
 
+  const prioritize = (models: ReadonlyArray<ModelPickerItem>) =>
+    models.toSorted((a, b) => Number(recommended.has(b)) - Number(recommended.has(a)));
   const filteredModels = (() => {
     let result = flatModels;
 
     if (searchQuery.trim()) {
       const candidates =
         lockedProvider !== null ? result.filter((m) => matchesLockedProvider(m)) : result;
-      return rankModelPickerSearch(candidates, searchQuery, (model) => ({
+      const matches = rankModelPickerSearch(candidates, searchQuery, (model) => ({
         name: model.name,
         slug: model.slug,
         ...(model.shortName ? { shortName: model.shortName } : {}),
@@ -721,6 +779,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         providerDisplayName: model.instanceDisplayName,
         isFavorite: favoritesSet.has(providerModelKey(model.instanceId, model.slug)),
       }));
+      return prioritize(matches);
     }
 
     if (lockedProvider !== null) {
@@ -736,11 +795,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       result = result.filter((m) => m.instanceId === selectedInstanceId);
     }
 
-    return sortProviderModelItems(result, {
+    const sorted = sortProviderModelItems(result, {
       favoriteModelKeys: favoritesSet,
       groupFavorites: selectedInstanceId !== "favorites",
       instanceOrder: selectedInstanceId === "favorites" ? instanceOrder : [],
     });
+    return prioritize(
+      showCategories
+        ? sorted.filter((model) => categoryOf(model.slug) === selectedCategory)
+        : sorted,
+    );
   })();
 
   const legacySection = (() => {
@@ -907,6 +971,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ),
   );
   const modelListExtraData = {
+    showCategories,
+    selectedCategory,
     badgedInstanceIds,
     badgeTextByInstanceId,
     favoritesSet,
@@ -978,7 +1044,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       <div
         ref={pickerContentRef}
         className={cn(
-          "relative flex w-screen max-w-90 flex-row overflow-hidden",
+          "relative flex w-screen flex-row overflow-hidden",
+          recommended.size > 0 || flatModels.some((m) => m.hardwareHint) ? "max-w-100" : "max-w-90",
           props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.
@@ -996,6 +1063,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         {showSidebar && (
           <ModelPickerSidebar
             selectedInstanceId={selectedInstanceId}
+            categories={categories}
+            selectedCategory={selectedCategory}
+            onSelectCategory={(id, value) => {
+              setCategory(value);
+              handleSelectInstance(id);
+              announce(value, "model-picker");
+            }}
             onSelectInstance={handleSelectInstance}
             onFocusSearch={focusSearchInput}
             instanceEntries={sidebarInstanceEntries}
@@ -1231,7 +1305,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 }
                 const disabledReason =
                   getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
-                return (
+                const row = (
                   <ModelListRow
                     key={modelKey}
                     index={index}
@@ -1253,6 +1327,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
                     showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
                     providerBadgeText={badgeTextByInstanceId.get(model.instanceId)}
+                    recommended={recommended.has(model)}
+                    hardwareHint={model.hardwareHint}
                     showNewBadge={model.badge === "new"}
                     unavailable={model.isUnavailable === true}
                     notice={model.notice}
@@ -1260,6 +1336,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     disabledReason={disabledReason}
                     onToggleFavorite={toggleFavorite}
                   />
+                );
+                if (!showCategories || index !== 0) return row;
+                return (
+                  <div>
+                    <div className="flex h-6 items-center gap-2 px-2 text-2xs font-medium tracking-wide text-muted-foreground">
+                      {selectedCategory}
+                      <span className="h-px flex-1 bg-border/70" />
+                    </div>
+                    {row}
+                  </div>
                 );
               }}
             />

@@ -73,6 +73,8 @@ export interface AppModelOption {
   shortName?: string;
   subProvider?: string;
   aliases?: ReadonlyArray<string>;
+  hardwareRank?: number;
+  hardwareHint?: ServerProvider["models"][number]["hardwareHint"];
   badge?: "new";
   isCustom: boolean;
   isDefault?: boolean;
@@ -113,6 +115,8 @@ function toAppModelOption(
   if (shortName) option.shortName = shortName;
   if (model.subProvider) option.subProvider = model.subProvider;
   if (model.aliases) option.aliases = model.aliases;
+  if (model.hardwareRank) option.hardwareRank = model.hardwareRank;
+  if (model.hardwareHint) option.hardwareHint = model.hardwareHint;
   if (model.badge) option.badge = model.badge;
   if (model.isDefault) option.isDefault = true;
   if (model.isLegacy) option.isLegacy = true;

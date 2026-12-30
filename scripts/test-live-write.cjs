@@ -33,6 +33,7 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
             version: manifest.version,
             phase: "ready",
             active_model: "qwen4-35b-a3b",
+            adapter_name: "Test GPU",
             max_ctx: 32768,
           }),
         );
@@ -52,7 +53,10 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
 
       const sendFrame = (payload) => res.write("data: " + JSON.stringify(payload) + "\n\n");
       if (n++) {
-        sendFrame({ choices: [{ delta: { content: "OK" }, finish_reason: "stop" }] });
+        sendFrame({
+          choices: [{ delta: { content: "OK" }, finish_reason: "stop" }],
+          oxta_stats: { gen_tokens: mode === "json" ? 65 : 64, decode_tok_per_s: 4.85 },
+        });
         return res.end("data: [DONE]\n\n");
       }
       const fields = { path: "index.html", content };
@@ -112,6 +116,7 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
         stdio: ["pipe", "pipe", "inherit"],
         env: {
           ...process.env,
+          LOCALAPPDATA: first,
           OXTAINFER_DAEMON_URL: "http://127.0.0.1:" + server.address().port,
           OXTAINFER_BINARY_PATH: path.join(root, "bin/oxtainfer-cli.exe"),
         },
@@ -178,6 +183,18 @@ for (const mode of ["json", "xml", "cancel", "length", "disconnect"]) {
         }
       }
     }
+    const { readSpeeds } =
+      await import("../packages/provider-oxtainfer/src/server/recommendations.ts");
+    const endpoint = "http://127.0.0.1:" + server.address().port;
+    const speeds = await readSpeeds(first, endpoint, manifest.version, "Test GPU");
+    if (mode === "json") {
+      assert.deepEqual([...speeds], [["oxta-native", { rate: 4.85, count: 1 }]]);
+      assert.equal((await readSpeeds(first, endpoint, manifest.version, "Other GPU")).size, 0);
+      const saved = JSON.parse(
+        fs.readFileSync(path.join(first, "CodeOxta", "model-rates", "oxta-native.json"), "utf8"),
+      );
+      assert.deepEqual(Object.keys(saved.samples[0]).sort(), ["at", "rate"]);
+    } else assert.equal(speeds.size, 0);
     assert.equal(previews, 3);
     assert.equal(updates.filter((u) => u.sessionUpdate === "tool_call").length, 1);
     if (mode === "json" || mode === "xml") {

@@ -9,6 +9,10 @@ if ((Get-FileHash -LiteralPath $worker).Hash -ne $expected -or
     !(Select-String -LiteralPath "$src/oxta-image.mjs" -SimpleMatch $expected -Quiet)) {
     throw "Unverified OXTA Image worker"
 }
+$usage = & $worker image --help 2>&1
+if ($LASTEXITCODE -ne 0 -or ($usage -match '--edit-stdin|--image-stdin')) {
+    throw "Release requires the text-only image worker"
+}
 New-Item -ItemType Directory -Path "$dst/bin","$dst/runtime" | Out-Null
 Copy-Item -LiteralPath $worker -Destination "$dst/bin/oxta-image.exe"
 if ((Get-FileHash "$dst/bin/oxta-image.exe").Hash -ne $expected) { throw "Image worker copy failed" }

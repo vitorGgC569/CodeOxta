@@ -2,7 +2,7 @@ import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
-import { getDisplayModelName } from "./providerIconUtils";
+import { getDisplayModelName, type ModelEsque } from "./providerIconUtils";
 import { ComboboxItem } from "../ui/combobox";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
@@ -11,7 +11,19 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { modelPickerModelKey } from "./modelPickerKeys";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const hardwareLabels = {
+  fits: "Compatível",
+  limited: "Pode demorar",
+  unavailable: "Indisponível",
+  unsupported: "Sem suporte",
+  fast: "Rápido",
+  normal: "Fluido",
+  slow: "Lento",
+  verySlow: "Muito lento",
+} as const;
 
 export const ModelListRow = memo(function ModelListRow(props: {
   index: number;
@@ -31,6 +43,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
   /** Marks this instance apart from another of the same provider. */
   showInstanceBadge: boolean;
   providerBadgeText?: string | undefined;
+  recommended?: boolean;
+  hardwareHint?: ModelEsque["hardwareHint"];
   showNewBadge?: boolean;
   unavailable?: boolean;
   notice?: string | undefined;
@@ -45,6 +59,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
     subProvider: props.subProvider,
   };
 
+  const hint = props.unavailable || props.disabledReason ? undefined : props.hardwareHint;
+  const badge = props.recommended ? "Recomendado" : hint && hardwareLabels[hint.level];
+  const detail =
+    hint?.detail ??
+    "Estimativa baseada na RAM e na memória da placa de vídeo do computador que executa o OxtaInfer.";
   const row = (
     <ComboboxItem
       hideIndicator
@@ -91,6 +110,36 @@ export const ModelListRow = memo(function ModelListRow(props: {
             <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
               {props.subProvider}
             </span>
+          ) : null}
+          {badge ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    className={cn(
+                      "ml-auto shrink-0 rounded-md border px-1.5 py-0.5 text-3xs font-medium leading-3",
+                      props.recommended
+                        ? "border-success/25 bg-success/10 text-success-foreground"
+                        : hint?.level === "unsupported" ||
+                            hint?.level === "unavailable" ||
+                            hint?.level === "verySlow"
+                          ? "border-error/25 bg-error-surface text-error-foreground"
+                          : hint?.level === "limited" || hint?.level === "slow"
+                            ? "border-warning/25 bg-warning-surface text-warning-foreground"
+                            : hint?.level === "fast" || hint?.level === "normal"
+                              ? "border-info/25 bg-info/10 text-info-foreground"
+                              : "border-border/70 text-muted-foreground",
+                    )}
+                    aria-label={badge + ". " + detail}
+                  >
+                    {badge}
+                  </span>
+                }
+              />
+              <TooltipPopup side="top" align="end">
+                {detail}
+              </TooltipPopup>
+            </Tooltip>
           ) : null}
           {props.showNewBadge ? (
             <span

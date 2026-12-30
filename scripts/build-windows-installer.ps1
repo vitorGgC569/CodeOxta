@@ -7,6 +7,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$Gate = Join-Path $PSScriptRoot "public-media.cjs"
+& node $Gate --source
+if ($LASTEXITCODE) { throw "Public media source check failed" }
 $PortableScript = Join-Path $RepoRoot "scripts\package-friend-portable.ps1"
 $PortableDir = Join-Path $RepoRoot "dist-friend\CodeOxta-Portable"
 $DesktopDir = Join-Path $RepoRoot "desktop-oxta"
@@ -45,6 +48,11 @@ if ((Get-FileHash "$RepoRoot\bin\oxtainfer.json").Hash -ne (Get-FileHash "$Porta
     (Get-FileHash $Verifier).Hash -ne (Get-FileHash "$PortableDir\packages\provider-oxtainfer\src\server\verify-engine.cjs").Hash) {
     throw "Stale portable build"
 }
+& node $Gate --payload $PortableDir
+if ($LASTEXITCODE) { throw "Unverified portable build" }
+$PublicSeal = (Get-FileHash -LiteralPath "$PortableDir/PUBLIC-SHA256.json").Hash
+$env:CODEOXTA_PUBLIC_GATE = $Gate
+$env:CODEOXTA_PUBLIC_SEAL = $PublicSeal
 if (-not (Test-Path $BuilderBin)) {
     throw "Missing electron-builder at $BuilderBin"
 }
@@ -62,8 +70,10 @@ Copy-Item -Force (Join-Path $DesktopDir "voice.cjs") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "voice-preload.cjs") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "splash.html") $StageDir
 Copy-Item -Force (Join-Path $DesktopDir "afterPack.cjs") $StageDir
-if (Test-Path (Join-Path $DesktopDir "assets")) {
-    Copy-Item -Recurse -Force (Join-Path $DesktopDir "assets") (Join-Path $StageDir "assets")
+# Only the three approved desktop assets belong in the public shell.
+New-Item -ItemType Directory -Path "$StageDir/assets" | Out-Null
+foreach ($asset in "mochi-icon.ico","mochi-icon.png","mochi_inferindo.gif") {
+    Copy-Item -LiteralPath "$DesktopDir/assets/$asset" -Destination "$StageDir/assets"
 }
 
 $BuilderConfig = @{
@@ -135,6 +145,10 @@ $UnpackedExe = Join-Path $OutDir "win-unpacked\CodeOxta.exe"
 if (-not (Test-Path $SetupExe)) { throw "Expected installer not found at $SetupExe" }
 if (-not (Test-Path $UnpackedExe)) { throw "Expected executable not found at $UnpackedExe" }
 
+& node $Gate --payload "$OutDir/win-unpacked/resources/payload"
+if ($LASTEXITCODE -or (Get-FileHash -LiteralPath "$OutDir/win-unpacked/resources/payload/PUBLIC-SHA256.json").Hash -ne $PublicSeal) {
+    throw "Installer and portable Public inventories differ"
+}
 $InstalledBin = Join-Path $OutDir "win-unpacked\resources\payload\bin"
 & node $Verifier $InstalledBin --package
 if ($LASTEXITCODE -or (Get-FileHash "$RepoRoot\bin\oxtainfer.json").Hash -ne (Get-FileHash "$InstalledBin\oxtainfer.json").Hash) {
@@ -144,5 +158,6 @@ if ($LASTEXITCODE -or (Get-FileHash "$RepoRoot\bin\oxtainfer.json").Hash -ne (Ge
 foreach ($f in @($SetupExe, $UnpackedExe)) {
     $szMB = [math]::Round((Get-Item $f).Length / 1MB, 2)
     $hash = (Get-FileHash $f -Algorithm SHA256).Hash
+    if ($f -eq $SetupExe) { Set-Content -Encoding ASCII -LiteralPath "$f.sha256" -Value "$hash  $(Split-Path -Leaf $f)" }
     Write-Host "[OK] $f ($szMB MB, SHA256=$hash)" -ForegroundColor Green
 }

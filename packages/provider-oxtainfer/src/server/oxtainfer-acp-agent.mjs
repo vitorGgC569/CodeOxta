@@ -22,6 +22,22 @@ const cacheOwner = NodeCrypto.randomUUID();
 const MAX_TOOL_ITERATIONS = 12;
 const MAX_TOOL_OUTPUT_CHARS = 16_000;
 
+function validateMediaPrompt(params) {
+  const text = (part) =>
+    typeof part === "string" ||
+    (part?.type === "text" &&
+      typeof part.text === "string" &&
+      Object.keys(part).every((k) => ["type", "text", "annotations", "_meta"].includes(k)));
+  if (
+    !(
+      typeof params.prompt === "string" ||
+      (Array.isArray(params.prompt) && params.prompt.every(text))
+    ) ||
+    Object.keys(params).some((k) => !["sessionId", "prompt", "_meta"].includes(k))
+  ) {
+    throw new Error("Esta versão gera mídia apenas por texto. Remova os anexos.");
+  }
+}
 const CATALOG = [
   { id: "qwen4-35b-a3b", publicId: "oxta-native", name: "OXTA Native" },
   { id: "oxta-reasoning", publicId: "oxta-reasoning", name: "OXTA Reasoning" },
@@ -33,6 +49,64 @@ const CATALOG = [
   { id: "oxta-image-small", publicId: "oxta-image-small", name: "OXTA Image Small" },
   { id: "oxta-image-medium", publicId: "oxta-image-medium", name: "OXTA Image Medium" },
 ];
+
+// Store only aggregate decode rates for successful local generations. Do not
+// infer a model from /api/status, whose last rate survives a model switch.
+async function recordDecodeRate(model, device, stats) {
+  const id = CATALOG.find((m) => m.id === model)?.publicId;
+  const rate = stats?.decode_tok_per_s;
+  const home = process.env.LOCALAPPDATA;
+  if (
+    !home ||
+    !id ||
+    !device?.adapter_name ||
+    !device.version ||
+    stats?.cancelled ||
+    !Number.isSafeInteger(stats?.gen_tokens) ||
+    stats.gen_tokens < 65 ||
+    !Number.isFinite(rate) ||
+    rate <= 0 ||
+    rate > 10000
+  )
+    return;
+  const fs = NodeFS.promises;
+  const folder = NodePath.join(home, "CodeOxta", "model-rates");
+  const key = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([DEFAULT_DAEMON_URL, device.version, device.adapter_name]))
+    .digest("hex")
+    .slice(0, 16);
+  const path = NodePath.join(folder, id + ".json");
+  const temp = path + "." + NodeCrypto.randomUUID();
+  await fs.mkdir(folder, { recursive: true });
+  const now = Date.now();
+  let samples = [];
+  try {
+    const saved = JSON.parse(await fs.readFile(path, "utf8"));
+    if (saved.key === key && Array.isArray(saved.samples)) {
+      samples = saved.samples
+        .slice(-4)
+        .filter(
+          (s) =>
+            Number.isFinite(s?.at) &&
+            now >= s.at &&
+            now - s.at <= 7 * 86400000 &&
+            Number.isFinite(s.rate) &&
+            s.rate > 0 &&
+            s.rate <= 10000,
+        )
+        .map(({ at, rate }) => ({ at, rate }));
+    }
+  } catch {
+    /* No usable measurements yet. */
+  }
+  samples.push({ at: now, rate });
+  try {
+    await fs.writeFile(temp, JSON.stringify({ key, samples }), { flag: "wx" });
+    await fs.rename(temp, path);
+  } finally {
+    await fs.unlink(temp).catch(() => {});
+  }
+}
 
 // Existing threads keep their original keys across daemon upgrades.
 const sessionModelId = (id) => CATALOG.find((entry) => entry.publicId === id)?.id ?? id;
@@ -1719,6 +1793,7 @@ async function streamCompletion(sessionId, session, attachTools, signal, live, r
   let executionModeEffective = requestedMode;
   let fallbackReason = null;
   let confirmedTokensTotal = 0;
+  let decodeStats;
   // Count confirmed output only. Start the window at the first non-empty
   // SSE delta, excluding queue time, model loading and prompt ingestion.
   let lastReported = -1;
@@ -1834,6 +1909,7 @@ async function streamCompletion(sessionId, session, attachTools, signal, live, r
         }
         if (typeof chunk.oxta_stats.gen_tokens === "number") {
           confirmedTokensTotal = chunk.oxta_stats.gen_tokens;
+          decodeStats = chunk.oxta_stats;
         }
       }
       const choice = chunk.choices?.[0];
@@ -2003,6 +2079,16 @@ async function streamCompletion(sessionId, session, attachTools, signal, live, r
     sawDone,
   };
   session.lastTelemetry = telemetry;
+  if (
+    sawDone &&
+    !invalidStream &&
+    !invalidCalls &&
+    !rawToolBuffer &&
+    !signal.aborted &&
+    ["stop", "length", "tool_calls"].includes(finishReason)
+  ) {
+    await recordDecodeRate(body.model, session.rateDevice, decodeStats).catch(() => {});
+  }
 
   if (retryFile && !toolMap.size && !assistantText.includes("[OxtaInfer]")) {
     const warning =
@@ -2072,7 +2158,7 @@ function runAgent() {
           agentCapabilities: {
             loadSession: true,
             mcpCapabilities: { http: true },
-            promptCapabilities: { image: false, audio: false, embeddedContext: true },
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
           },
           authMethods: [],
           agentInfo: { name: "oxtainfer-acp", version: "1.2.0" },
@@ -2121,8 +2207,16 @@ function runAgent() {
           ) {
             session.thinking = "high";
           }
+        } else if (/^oxta/i.test(configId) && configId !== "oxtaImage") {
+          throw new Error("Opção de mídia indisponível.");
         } else if (configId === "oxtaImage" && isImage(session.model)) {
-          session.imageOptions = imageOptions(JSON.parse(params.value));
+          const settings = JSON.parse(params.value);
+          if (
+            !settings ||
+            Object.keys(settings).some((k) => !["imageSize", "imageSteps"].includes(k))
+          )
+            throw new Error("Opção de imagem indisponível.");
+          session.imageOptions = imageOptions(settings);
         } else if (configId === "thinking") {
           const val = String(params.value ?? "off");
           if (THINKING_OPTIONS.some((o) => o.value === val)) {
@@ -2141,24 +2235,27 @@ function runAgent() {
           session.messages = restoredMessages(params._meta.oxtaHistory);
           session.needsHistory = false;
         }
+        if (isImage(session.model)) validateMediaPrompt(params);
         const userText = extractPromptText(params.prompt);
         if (isImage(session.model)) {
-          if (
-            Array.isArray(params.prompt) &&
-            params.prompt.some((part) => typeof part !== "string" && part?.type !== "text")
-          )
-            throw new Error("Descreva a imagem usando apenas texto, sem anexos.");
           const controller = new AbortController();
           session.cancel = () => controller.abort();
           const toolCallId = "image_" + NodeCrypto.randomUUID();
           let started = false;
-          const progress = (title, status = "in_progress") => {
+          const label = modelLabel(session.model);
+          const preview = {
+            oxtaMedia: 1,
+            media: "image",
+            label,
+          };
+          const progress = (title, detail = {}, status = "in_progress") => {
             sendUpdate(sessionId, {
               sessionUpdate: started ? "tool_call_update" : "tool_call",
               toolCallId,
               title,
               status,
               kind: "other",
+              rawInput: status === "in_progress" ? { ...preview, ...detail, stage: title } : null,
             });
             started = true;
           };
@@ -2172,23 +2269,25 @@ function runAgent() {
               progress,
             });
             controller.signal.throwIfAborted();
-            const label = modelLabel(session.model);
-            progress(label + " · PNG salvo", "completed");
+            progress(label + " · PNG salvo", {}, "completed");
             sendText(
               sessionId,
-              "![" + label + "](./" + image.name + ")\n\n" + image.side + " × " + image.side,
+              "![" + label + "](./" + image.name + ")\n\n" + image.side + " × " + image.height,
             );
             return { stopReason: "end_turn" };
           } catch (error) {
             if (controller.signal.aborted) {
-              progress("Geração cancelada", "failed");
+              progress("Geração cancelada", {}, "failed");
               return { stopReason: "cancelled" };
             }
-            progress("A imagem não foi gerada", "failed");
+            progress("A imagem não foi gerada", {}, "failed");
             throw error;
           } finally {
             session.cancel = undefined;
           }
+        }
+        if (Array.isArray(params.prompt) && params.prompt.some((part) => part?.type === "image")) {
+          throw new Error("Este modelo de linguagem aceita apenas texto.");
         }
         if (WORKSPACE_QUERY.test(userText.trim())) {
           sendText(sessionId, "Pasta de trabalho atual\n\n    " + session.cwd);
@@ -2288,6 +2387,7 @@ function runAgent() {
             return { stopReason: "cancelled" };
           }
 
+          session.rateDevice = { adapter_name: ready.adapter_name, version: ready.version };
           const task = continuation
             ? base.findLast((m) => m.role === "user" && !m.continuation)?.content
             : undefined;

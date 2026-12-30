@@ -13,3 +13,5 @@ packages/shared/src/htmlRender/assets.generated.ts linguist-generated
 /bin/oxtainfer.json -text
 /bin/oxtainfer.sig -text
 /bin/oxtainfer-cli.exe binary
+
+/packaging/image/oxta-image.exe binary

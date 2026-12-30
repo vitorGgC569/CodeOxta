@@ -11,5 +11,11 @@ exports.default = async function afterPack(context) {
   }
   fs.rmSync(dst, { recursive: true, force: true });
   fs.cpSync(src, dst, { recursive: true, dereference: true });
+  const gate = process.env.CODEOXTA_PUBLIC_GATE;
+  const payload = path.dirname(dst);
+  if (!gate || !process.env.CODEOXTA_PUBLIC_SEAL) throw Error("Missing Public verification");
+  const hash = require(gate).payload(payload);
+  if (hash !== process.env.CODEOXTA_PUBLIC_SEAL.toLowerCase())
+    throw Error("Public payload changed");
   console.log(`  • afterPack: copied runtime node_modules -> ${dst}`);
 };

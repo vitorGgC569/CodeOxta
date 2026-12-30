@@ -98,6 +98,22 @@ export const ServerProviderModel = Schema.Struct({
   shortName: Schema.optional(TrimmedNonEmptyString),
   subProvider: Schema.optional(TrimmedNonEmptyString),
   aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  hardwareRank: Schema.optional(Schema.Number),
+  hardwareHint: Schema.optional(
+    Schema.Struct({
+      level: Schema.Literals([
+        "fits",
+        "limited",
+        "unavailable",
+        "unsupported",
+        "fast",
+        "normal",
+        "slow",
+        "verySlow",
+      ]),
+      detail: TrimmedNonEmptyString,
+    }),
+  ),
   badge: Schema.optional(Schema.Literal("new")),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),

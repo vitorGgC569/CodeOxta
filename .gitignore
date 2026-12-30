@@ -57,3 +57,12 @@ node_modules/
 
 /packages/ssh/.ssh-launcher-test-*/
 /desktop-oxta/stage-*/
+
+# Local research files never travel with the public sources.
+local-edit-v1
+enabled-v1
+video-lab/
+media-lab/
+image-edit.exe
+video-photo.exe
+*.safetensors
