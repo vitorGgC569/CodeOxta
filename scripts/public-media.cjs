@@ -10,7 +10,7 @@ const pins = require("./public-media.sha256.json");
 const names =
   /(?:^|\/)(?:RESEARCH_ONLY|local-edit-v1|enabled-v1|media-lab|video-lab|video-photo\.exe|image-edit\.exe|.*\.(?:gguf|safetensors))(?:\/|$)/i;
 const restricted =
-  /local-edit-v1|vision\.gguf|video-photo\.exe|image-edit\.exe|media-lab|video-lab|oxta-video-(edit|studio)|oxta-image-(large|native)|--(?:image|edit)-stdin|\blocalLab\b|\breferenceBytes\b|Validacao_Midia_2|RESEARCH_ONLY/i;
+  /local-edit-v1|vision\.gguf|video-photo\.exe|image-edit\.exe|media-lab|video-lab|oxta-video-(edit|studio)|--(?:image|edit)-stdin|\blocalLab\b|\breferenceBytes\b|Validacao_Midia_2|RESEARCH_ONLY/i;
 function check(ok, msg) {
   if (!ok) throw Error("Public bloqueado — " + msg);
 }

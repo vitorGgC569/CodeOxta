@@ -24,7 +24,8 @@ test("Research files and code are forbidden at any depth", () => {
     "--image-stdin",
     "--edit-stdin",
     "oxta-video-edit",
-    "oxta-image-large",
+    "oxta-video-studio",
+    "vision.gguf",
   ])
     assert.throws(() => gate.inspect("a/b/c.mjs", text), /Public bloqueado/);
   assert.throws(

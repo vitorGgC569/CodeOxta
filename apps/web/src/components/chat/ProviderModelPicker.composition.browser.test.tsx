@@ -65,7 +65,11 @@ function Picker({
                     : {}),
                 },
                 ...(oxta
-                  ? [{ slug: "oxta-image-small", name: "OXTA Image Small", hardwareRank: 2 }]
+                  ? [
+                      { slug: "oxta-image-small", name: "OXTA Image Small", hardwareRank: 2 },
+                      { slug: "oxta-image-large", name: "OXTA Image Large" },
+                      { slug: "oxta-image-native", name: "OXTA Image Native" },
+                    ]
                   : []),
                 { slug: "target", name: "Target model", hardwareRank: 1 },
                 ...(oxta
@@ -250,7 +254,7 @@ it("exposes public image generation without video catalog", async () => {
   await using screen = await render(<Picker oxta />);
   await page.getByRole("button", { name: "Fallback model: Original model" }).click();
   await page.getByRole("button", { name: /· Imagem$/ }).click();
-  for (const name of ["Small", "Medium"]) {
+  for (const name of ["Small", "Medium", "Large", "Native"]) {
     await expect
       .element(page.getByRole("option", { name: new RegExp("OXTA Image " + name) }))
       .toBeVisible();

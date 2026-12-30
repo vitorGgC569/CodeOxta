@@ -7,13 +7,15 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
-import { assets, notice } from "./image-sources.mjs";
+import { assets, nativeAssets, notice } from "./image-sources.mjs";
 
 const bundled = NodeURL.fileURLToPath(new URL("../../../../image/", import.meta.url));
-const releaseHash = "9f646892d923fdc382144d91325ccccec42e6fd08c816061256c6e4189d1f516";
+const releaseHash = "65bd0204c7635a6a6cfafd542219bea228b466b0130be514a3c91719510d3baa";
 const variants = new Map([
   ["oxta-image-small", "small"],
   ["oxta-image-medium", "medium"],
+  ["oxta-image-large", "large"],
+  ["oxta-image-native", "native"],
 ]);
 export const isImage = (model) => variants.has(model);
 class ImageFailure extends Error {}
@@ -281,39 +283,67 @@ export async function generateImage(input) {
     check((await exists(cwd))?.isDirectory(), "Escolha uma pasta de trabalho disponível.");
     unlock = await lock(home);
     await NodeFSP.mkdir(weights, { recursive: true });
-    for (const file of [
-      "LICENSE-OXTA-Image.txt",
-      "encoder.gguf",
-      "vae.safetensors",
-      variant + ".gguf",
-    ]) {
-      const asset = assets[file];
-      let last = -1;
-      const label =
-        file === "encoder.gguf"
-          ? "codificador"
-          : file === "vae.safetensors"
-            ? "decodificador"
-            : file.endsWith(".txt")
-              ? "licença"
-              : "modelo";
-      if (!(await exists(NodePath.join(weights, file)))) progress("Baixando " + label);
-      await acquire(NodePath.join(weights, file), asset, signal, (n, total) => {
-        const pct = Math.floor((100 * n) / total);
-        if (pct !== last) {
-          progress("Baixando " + label + " · " + pct + "%", { download: pct });
-          last = pct;
-        }
-      });
-      if (file.endsWith(".txt") && !(await exists(NodePath.join(weights, "Notice.txt"))))
-        await NodeFSP.writeFile(NodePath.join(weights, "Notice.txt"), notice, { flag: "wx" });
+    if (!(await exists(NodePath.join(weights, "LICENSE-OXTA-Image.txt")))) {
+      progress("Baixando licença");
     }
-    if (
-      !(await exists(NodePath.join(weights, variant + ".oxtapack"))) ||
-      !(await exists(NodePath.join(weights, "encoder.oxtapack")))
-    ) {
-      progress("Preparando índices locais");
-      await run(exe, home, variant, ["--prepare"], signal, progress);
+    await acquire(
+      NodePath.join(weights, "LICENSE-OXTA-Image.txt"),
+      assets["LICENSE-OXTA-Image.txt"],
+      signal,
+      () => {},
+    );
+    if (!(await exists(NodePath.join(weights, "Notice.txt")))) {
+      await NodeFSP.writeFile(NodePath.join(weights, "Notice.txt"), notice, { flag: "wx" });
+    }
+    let targetHome = home;
+    if (variant === "native") {
+      targetHome = NodePath.join(home, "native");
+      for (const [relPath, asset] of Object.entries(nativeAssets)) {
+        const dest = NodePath.join(targetHome, relPath);
+        await NodeFSP.mkdir(NodePath.dirname(dest), { recursive: true });
+        let last = -1;
+        const label = relPath.startsWith("text_encoder/")
+          ? "codificador"
+          : relPath.startsWith("vae/")
+            ? "decodificador"
+            : "modelo";
+        if (!(await exists(dest))) progress("Baixando " + label);
+        await acquire(dest, asset, signal, (n, total) => {
+          const pct = Math.floor((100 * n) / total);
+          if (pct !== last) {
+            progress("Baixando " + label + " · " + pct + "%", { download: pct });
+            last = pct;
+          }
+        });
+      }
+    } else {
+      const encoderFile = variant === "large" ? "encoder-q8.gguf" : "encoder.gguf";
+      const encoderIndex = variant === "large" ? "encoder-q8.oxtapack" : "encoder.oxtapack";
+      for (const file of [encoderFile, "vae.safetensors", variant + ".gguf"]) {
+        const asset = assets[file];
+        let last = -1;
+        const label =
+          file === encoderFile
+            ? "codificador"
+            : file === "vae.safetensors"
+              ? "decodificador"
+              : "modelo";
+        if (!(await exists(NodePath.join(weights, file)))) progress("Baixando " + label);
+        await acquire(NodePath.join(weights, file), asset, signal, (n, total) => {
+          const pct = Math.floor((100 * n) / total);
+          if (pct !== last) {
+            progress("Baixando " + label + " · " + pct + "%", { download: pct });
+            last = pct;
+          }
+        });
+      }
+      if (
+        !(await exists(NodePath.join(weights, variant + ".oxtapack"))) ||
+        !(await exists(NodePath.join(weights, encoderIndex)))
+      ) {
+        progress("Preparando índices locais");
+        await run(exe, home, variant, ["--prepare"], signal, progress);
+      }
     }
     progress("Verificando pesos");
     temp = NodePath.join(home, NodeCrypto.randomUUID() + ".png");
@@ -321,7 +351,7 @@ export async function generateImage(input) {
       imageSize === "auto" ? ["--auto-size"] : ["--width", imageSize, "--height", imageSize];
     const r = await run(
       exe,
-      home,
+      targetHome,
       variant,
       [
         ...size,

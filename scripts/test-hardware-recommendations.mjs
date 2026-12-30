@@ -86,7 +86,13 @@ NodeTest.test("hardware estimates never claim measured speed or ignore incompati
     ...models,
     ...["oxta-atlas", "oxta-classic", "oxta-reasoning"].map((id) => ({ ...models[0], id })),
   ]);
-  NodeAssert.equal(rows.size, 9);
+  NodeAssert.equal(rows.size, 11);
+  NodeAssert.equal(rows.get("oxta-image-large").hardwareHint.level, "fits");
+  NodeAssert.equal(rows.get("oxta-image-large").hardwareRank, undefined);
+  NodeAssert.equal(rows.get("oxta-image-native").hardwareHint.level, "limited");
+  NodeAssert.equal(rows.get("oxta-image-native").hardwareRank, undefined);
+  NodeAssert.equal(rows.get("oxta-image-medium").hardwareRank, 1);
+  NodeAssert.equal(rows.get("oxta-image-small").hardwareRank, 2);
   NodeAssert.equal(rows.get("oxta-plus").hardwareHint.level, "limited");
   NodeAssert.equal(rows.get("oxta-standard").hardwareHint.level, "fits");
   NodeAssert.match(rows.get("oxta-native").hardwareHint.detail, /RAM/);

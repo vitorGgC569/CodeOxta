@@ -4,17 +4,17 @@ OXTA Image 2.1 para pesquisa e avaliação não comerciais no Windows x64. O ins
 
 ## Gerar uma imagem
 
-1. No seletor principal, escolha **OXTA Image Small** ou **OXTA Image Medium**. Para salvar direto em um projeto, escolha a pasta antes de enviar.
-2. Descreva a imagem em texto, até 2.048 bytes em UTF-8. A geração aceita um pedido por vez. Cada pedido usa a descrição atual, sem enviar o histórico de texto nem fotos ao modelo.
+1. No seletor principal, escolha **OXTA Image Small**, **OXTA Image Medium**, **OXTA Image Large** ou **OXTA Image Native**. Para salvar direto em um projeto, escolha a pasta antes de enviar.
+2. Descreva a imagem em texto, até 2.048 bytes em UTF-8. A geração aceita um pedido por vez. Cada pedido usa a descrição atual, sem enviar o histórico de texto nem anexos ao modelo.
 3. Se quiser uma primeira prévia, selecione **512 × 512** e **Rápida · 10**. A opção **Padrão · 20** foi usada na validação. **Detalhada · 30** executa mais passos, sem garantia de melhoria.
 4. Em **Qualidade → Personalizada**, informe de 1 a 500 passos inteiros. Valores altos podem demorar bastante. Cada pedido recebe uma seed aleatória interna. A resposta exibe a imagem, a resolução e o botão de download.
 5. Clique na imagem para ampliar ou em **Baixar PNG** para salvar uma cópia. Sem projeto, a imagem fica na pasta temporária da conversa. **Parar** interrompe a geração em curso. Para voltar ao chat, escolha uma variante de texto.
 
-O tamanho automático escolhe 1024 × 1024 quando a GPU dedicada reporta pelo menos 6 GiB livres. Nos outros casos tenta 512 × 512. A admissão continua sujeita ao orçamento de VRAM. Se a memória estiver ocupada, libere espaço ou escolha explicitamente 512. O nome Small indica menos dados de difusão em disco. Ambos compartilham o codificador e o decodificador.
+O tamanho automático escolhe 1024 × 1024 quando a GPU dedicada reporta pelo menos 6 GiB livres. Nos outros casos tenta 512 × 512. A admissão continua sujeita ao orçamento de VRAM. Se a memória estiver ocupada, libere espaço ou escolha explicitamente 512. Small e Medium compartilham o codificador e o decodificador; Large usa codificador Q8 e difusão Q8; Native usa os pesos originais em Safetensors (BF16 + VAE FP32). Todas as variantes nesta versão geram apenas a partir de texto, sem anexos nem edição por referência.
 
 ## Preparação e validação
 
-O CodeOxta verifica o executável de imagem e o motor valida as bibliotecas e os pesos por SHA-256. Os dados ficam em `%LOCALAPPDATA%\OxtaInfer\image-lab\weights`. O primeiro pedido precisa de internet para baixar o modelo com retomada. Reserve cerca de 8,38 GiB para Small, 9,34 GiB para Medium ou 12,29 GiB para as duas variantes, além de espaço para os índices e as imagens. Os prompts de imagem são processados no computador.
+O CodeOxta verifica o executável de imagem e o motor valida as bibliotecas e os pesos por SHA-256. Os dados ficam em `%LOCALAPPDATA%\OxtaInfer\image-lab\weights` (e `%LOCALAPPDATA%\OxtaInfer\image-lab\native` para Native). O primeiro pedido precisa de internet para baixar o modelo com retomada. Reserve cerca de 8,38 GiB para Small, 9,34 GiB para Medium, 12,29 GiB para ambos, 15,86 GiB para Large ou 30,84 GiB para Native, além de espaço para os índices e as imagens. Os prompts de imagem são processados no computador.
 
 A seleção automática escolhe entre dispositivos Vulkan detectados, priorizando GPU dedicada e memória livre. A validação física desta versão foi feita na AMD Radeon RX 7600. As outras placas ainda precisam de confirmação.
 

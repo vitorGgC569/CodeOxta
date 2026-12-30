@@ -81,6 +81,20 @@ export const OXTAINFER_DEFAULT_CATALOG: ReadonlyArray<OxtaCatalogEntry> = [
     description: "OXTA Image 2.1 · 9,34 GiB · pesquisa não comercial",
     isDefault: false,
   },
+  {
+    id: "oxta-image-large",
+    publicId: "oxta-image-large",
+    label: "OXTA Image Large",
+    description: "OXTA Image 2.1 · 15,86 GiB · pesquisa não comercial",
+    isDefault: false,
+  },
+  {
+    id: "oxta-image-native",
+    publicId: "oxta-image-native",
+    label: "OXTA Image Native",
+    description: "OXTA Image 2.1 · 30,84 GiB · pesquisa não comercial",
+    isDefault: false,
+  },
 ];
 
 export const OXTAINFER_THINKING_OPTION: ProviderOptionDescriptor = {

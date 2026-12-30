@@ -214,5 +214,7 @@ export function hardwareAdvice(
   const reserve = Math.max(768, Math.ceil(total / 10));
   media("oxta-image-medium", 10240, reserve + 3072, 7680, 1);
   media("oxta-image-small", 7168, reserve + 2048, 0, 2);
+  media("oxta-image-large", 14336, reserve + 3072, 7680, 0);
+  media("oxta-image-native", 17408, reserve + 3072, 7680, 0);
   return result;
 }

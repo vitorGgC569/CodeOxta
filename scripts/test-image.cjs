@@ -20,10 +20,14 @@ async function temp(t) {
 
 test("strict image ids and controls", async () => {
   const { imageOptions, isImage } = await image;
-  assert.ok(isImage("oxta-image-medium") && isImage("oxta-image-small"));
-  assert.equal(isImage("oxta-image-large"), false);
-  assert.equal(isImage("oxta-image-native"), false);
+  assert.ok(
+    isImage("oxta-image-small") &&
+      isImage("oxta-image-medium") &&
+      isImage("oxta-image-large") &&
+      isImage("oxta-image-native"),
+  );
   assert.equal(isImage("oxta-image-pro"), false);
+  assert.equal(isImage("oxta-video-medium"), false);
   assert.deepEqual(imageOptions({ imageSeed: "42" }), { imageSize: "auto", imageSteps: "20" });
   for (const imageSteps of ["1", "10", "20", "30", "50", "500"])
     assert.equal(imageOptions({ imageSteps }).imageSteps, imageSteps);
@@ -141,7 +145,12 @@ async function start(t, cwd, live = false) {
   const ids = models.availableModels
     .map((m) => m.modelId)
     .filter((id) => /^oxta-(image|video)-/.test(id));
-  assert.deepEqual(ids.sort(), ["oxta-image-medium", "oxta-image-small"]);
+  assert.deepEqual(ids.sort(), [
+    "oxta-image-large",
+    "oxta-image-medium",
+    "oxta-image-native",
+    "oxta-image-small",
+  ]);
   const set = (configId, value) =>
     call("session/set_config_option", { sessionId, configId, value });
   const prompt = (text, progress) =>
@@ -242,11 +251,14 @@ test("Public rejects non-text parts with both legacy markers present", async (t)
     "oxta-video-medium",
     "oxta-video-edit",
     "oxta-video-studio",
-    "oxta-image-large",
-    "oxta-image-native",
   ])
     await assert.rejects(set("model", id), /desconhecido/);
-  for (const id of ["oxta-image-small", "oxta-image-medium"]) {
+  for (const id of [
+    "oxta-image-small",
+    "oxta-image-medium",
+    "oxta-image-large",
+    "oxta-image-native",
+  ]) {
     await set("model", id);
     await assert.rejects(set("oxtaVideoInput", "local.webm"), /indisponível/);
     const text = { type: "text", text: "barco" };

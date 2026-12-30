@@ -48,6 +48,8 @@ const CATALOG = [
   { id: "muse-glimmer-1.5-30b", publicId: "oxta-atlas", name: "OXTA Atlas" },
   { id: "oxta-image-small", publicId: "oxta-image-small", name: "OXTA Image Small" },
   { id: "oxta-image-medium", publicId: "oxta-image-medium", name: "OXTA Image Medium" },
+  { id: "oxta-image-large", publicId: "oxta-image-large", name: "OXTA Image Large" },
+  { id: "oxta-image-native", publicId: "oxta-image-native", name: "OXTA Image Native" },
 ];
 
 // Store only aggregate decode rates for successful local generations. Do not

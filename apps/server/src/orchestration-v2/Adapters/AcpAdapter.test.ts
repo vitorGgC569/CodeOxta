@@ -3565,7 +3565,12 @@ describe("AcpAdapter", () => {
         runtime: { onPrompt: () => Effect.succeed(END_TURN) },
       });
       const input = yield* acp.turnInputFor(acp.thread.currentProviderThread(), "Teste", 1);
-      for (const model of ["oxta-video-medium", "oxta-image-small"]) {
+      for (const model of [
+        "oxta-video-medium",
+        "oxta-image-small",
+        "oxta-image-large",
+        "oxta-image-native",
+      ]) {
         const error = yield* Effect.flip(
           acp.harness.session.startTurn({
             ...input,

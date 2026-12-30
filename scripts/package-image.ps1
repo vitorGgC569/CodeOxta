@@ -4,14 +4,14 @@ $dst = Join-Path $Stage "image"
 $src = Join-Path (Split-Path -Parent $PSScriptRoot) "packages/provider-oxtainfer/src/server"
 $worker = $env:CODEOXTA_IMAGE_EXE
 if (!$worker) { $worker = Join-Path $PSScriptRoot "../packaging/image/oxta-image.exe" }
-$expected = "9f646892d923fdc382144d91325ccccec42e6fd08c816061256c6e4189d1f516"
+$expected = "65bd0204c7635a6a6cfafd542219bea228b466b0130be514a3c91719510d3baa"
 if ((Get-FileHash -LiteralPath $worker).Hash -ne $expected -or
     !(Select-String -LiteralPath "$src/oxta-image.mjs" -SimpleMatch $expected -Quiet)) {
     throw "Unverified OXTA Image worker"
 }
-$usage = & $worker image --help 2>&1
-if ($LASTEXITCODE -ne 0 -or ($usage -match '--edit-stdin|--image-stdin')) {
-    throw "Release requires the text-only image worker"
+$usage = (& $worker image --help 2>&1) -join "`n"
+if ($LASTEXITCODE -ne 0 -or ($usage -match '--edit-stdin|--image-stdin') -or !($usage -match 'large' -and $usage -match 'native')) {
+    throw "Release requires the text-only image worker with small, medium, large and native"
 }
 New-Item -ItemType Directory -Path "$dst/bin","$dst/runtime" | Out-Null
 Copy-Item -LiteralPath $worker -Destination "$dst/bin/oxta-image.exe"
