@@ -1,6 +1,6 @@
 {
   "name": "codeoxta-desktop",
-  "version": "1.2.32",
+  "version": "1.2.33",
   "description": "CodeOxta - IDE de programacao local com motor nativo OxtaInfer (Rust + Vulkan)",
   "author": "CodeOxta",
   "main": "main.cjs",
